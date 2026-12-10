@@ -129,7 +129,8 @@ After the first setup, `./deploy.sh` runs the whole update: discard local
 `package-lock.json` changes, `git pull --ff-only`, `npm install`, `npm test`,
 `forge deploy --non-interactive --approve MAJOR_VERSION_RULE`, then
 `forge install --upgrade --non-interactive --confirm-scopes` for Jira and Confluence on
-one-atlas-wmok. It stops at the first failing step.
+one-atlas-wmok, all with `--environment "${FORGE_ENV:-development}"`
+(`FORGE_ENV=production ./deploy.sh` for another environment). It stops at the first failing step.
 
 ## Layout
 
