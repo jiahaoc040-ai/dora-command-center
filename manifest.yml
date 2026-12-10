@@ -106,15 +106,15 @@ app:
   # (https://developer.atlassian.com/platform/forge/manifest-reference/#rovo-metadata).
   # Forge CLI 16.1.0 / @forge/manifest 13.10.0 still rejects it ("app should NOT have additional
   # property 'rovo'"), so it is commented out here and enabled on branch app-rovo. Uncomment once
-  # forge lint accepts it:
-  # rovo:
-  #   tag: dcc
-  #   description: Drafts and verifies DORA major ICT incident notifications from Jira evidence
-  #   keywords:
-  #     - dora
-  #     - incident-report
-  #     - ict-incident
-  #     - compliance
+  # forge lint accepts it. On this branch it is enabled, to test with your local forge lint:
+  rovo:
+    tag: dcc
+    description: Drafts and verifies DORA major ICT incident notifications from Jira evidence
+    keywords:
+      - dora
+      - incident-report
+      - ict-incident
+      - compliance
   compatibility:
     jira:
       required: true
