@@ -5,6 +5,7 @@ import {
   buildEvidence,
   cleanSearchExcerpt,
   COMMENT_LIMIT,
+  commentTitle,
   CONFLUENCE_PAGE_LIMIT,
   contentHash,
   evidenceKey,
@@ -12,16 +13,23 @@ import {
   KVS_VALUE_LIMIT_BYTES,
   LINKED_ISSUE_LIMIT,
   linkedIssueTargets,
+  PINNED_PAGE_LIMIT,
   recordSizeBytes,
+  repairStoredUrls,
+  selectRelevantPages,
+  shortUtc,
   truncateChars,
   type ConfluenceSearchResponse,
+  type ConfluenceSearchResult,
+  type EvidenceRecord,
   type JiraCommentPage,
   type JiraIssueResponse,
   type RawEvidenceSources,
 } from './evidence';
 
 const AT = '2026-12-12T09:00:00.000Z';
-const SITE = 'https://novabank.atlassian.net';
+// asUser() REST responses carry api.atlassian.com self links: these must never become evidence URLs.
+const API = 'https://api.atlassian.com/ex/jira/0000-cloud-id';
 
 const adf = (...paragraphs: string[]) => ({
   type: 'doc',
@@ -32,7 +40,7 @@ const adf = (...paragraphs: string[]) => ({
 const incident: JiraIssueResponse = {
   id: '10001',
   key: 'NBOPS-1',
-  self: `${SITE}/rest/api/3/issue/10001`,
+  self: `${API}/rest/api/3/issue/10001`,
   fields: {
     summary: 'Card payments failing in DE',
     description: adf('SEPA card authorisations time out.', 'Started 08:12 UTC.'),
@@ -57,22 +65,25 @@ const incident: JiraIssueResponse = {
   },
 };
 
+const LONG_COMMENT =
+  'Failover to the secondary DB completed at 08:39; card authorisations are recovering but latency is still elevated.';
+
 const comments: JiraCommentPage = {
   startAt: 0,
-  maxResults: 100,
+  maxResults: 50,
   total: 2,
   comments: [
     // Deliberately out of order: evidence is ordered oldest first.
     {
       id: '20002',
-      self: `${SITE}/rest/api/3/issue/10001/comment/20002`,
+      self: `${API}/rest/api/3/issue/10001/comment/20002`,
       author: { displayName: 'Lena Vogel' },
-      body: adf('Failover completed.'),
-      created: '2026-12-12T08:40:00.000+0000',
+      body: adf(LONG_COMMENT),
+      created: '2026-12-12T09:40:00.000+0100',
     },
     {
       id: '20001',
-      self: `${SITE}/rest/api/3/issue/10001/comment/20001`,
+      self: `${API}/rest/api/3/issue/10001/comment/20001`,
       author: { displayName: 'Jonas Weber' },
       body: adf('Paging the payments on-call.'),
       created: '2026-12-12T08:15:00.000+0000',
@@ -82,23 +93,22 @@ const comments: JiraCommentPage = {
 
 const linkedDetail = (key: string, summary: string, status: string, text: string): JiraIssueResponse => ({
   key,
-  self: `${SITE}/rest/api/3/issue/${key}`,
+  self: `${API}/rest/api/3/issue/${key}`,
   fields: { summary, status: { name: status }, description: adf(text) },
 });
 
+const page = (id: string, title: string, score: number, excerpt = ''): ConfluenceSearchResult => ({
+  title,
+  excerpt,
+  score,
+  content: { id, type: 'page', title, _links: { webui: `/spaces/PAYENG/pages/${id}` } },
+});
+
 const confluence: ConfluenceSearchResponse = {
-  _links: { base: `${SITE}/wiki` },
+  _links: { base: 'https://api.atlassian.com/ex/confluence/0000-cloud-id/wiki' },
   results: [
-    {
-      title: 'Card outage Runbook',
-      excerpt: 'Step 1: check the @@@hl@@@gateway@@@endhl@@@ &amp; failover',
-      content: { id: '98001', type: 'page', title: 'Card outage Runbook', _links: { webui: '/spaces/PAYENG/pages/98001' } },
-    },
-    {
-      title: 'Escalation matrix',
-      excerpt: 'Who to call',
-      content: { id: '98002', type: 'page', title: 'Escalation matrix', _links: { webui: '/spaces/PAYENG/pages/98002' } },
-    },
+    page('98001', 'Card outage Runbook', 9, 'Step 1: check the @@@hl@@@gateway@@@endhl@@@ &amp; failover'),
+    page('98002', 'SEPA gateway architecture', 7, 'Components'),
   ],
 };
 
@@ -106,15 +116,18 @@ const allOk = (): RawEvidenceSources => ({
   issue: { ok: true, value: incident },
   comments: { ok: true, value: comments },
   linkedIssues: [
-    { key: 'PAY-1', relation: 'relates to', detail: { ok: true, value: linkedDetail('PAY-1', 'Auth gateway', 'Open', 'Gateway latency spike') } },
-    { key: 'PAY-2', relation: 'is blocked by', detail: { ok: true, value: linkedDetail('PAY-2', 'DB failover', 'Done', 'Primary DB failover') } },
+    { key: 'PAY-1', detail: { ok: true, value: linkedDetail('PAY-1', 'Auth gateway', 'Open', 'Gateway latency spike') } },
+    { key: 'PAY-2', detail: { ok: true, value: linkedDetail('PAY-2', 'DB failover', 'Done', 'Primary DB failover') } },
   ],
   confluence: { ok: true, value: confluence },
+  spaceHomepageId: { ok: true, value: '90000' },
 });
+
+const build = (raw: RawEvidenceSources) => buildEvidence(raw, AT, 'NBOPS-1');
 
 describe('buildEvidence: transformation', () => {
   it('produces items in order incident, comments (oldest first), linked issues, Confluence, with sequential ids', () => {
-    const { items, warnings } = buildEvidence(allOk(), AT);
+    const { items, warnings } = build(allOk());
     expect(warnings).toEqual([]);
     expect(items.map((e) => [e.id, e.source, e.ref])).toEqual([
       ['E1', 'jira-issue', 'NBOPS-1'],
@@ -128,31 +141,46 @@ describe('buildEvidence: transformation', () => {
     expect(items.every((e) => e.capturedAt === AT)).toBe(true);
   });
 
+  it('never uses api.atlassian.com: every URL is site-relative', () => {
+    const { items } = build(allOk());
+    expect(items.map((e) => e.url)).toEqual([
+      '/browse/NBOPS-1',
+      '/browse/NBOPS-1?focusedCommentId=20001',
+      '/browse/NBOPS-1?focusedCommentId=20002',
+      '/browse/PAY-1',
+      '/browse/PAY-2',
+      '/wiki/spaces/PAYENG/pages/98001',
+      '/wiki/spaces/PAYENG/pages/98002',
+    ]);
+    expect(items.some((e) => e.url.includes('api.atlassian.com'))).toBe(false);
+  });
+
   it('maps the incident: summary as title, description as plain text', () => {
-    const [e1] = buildEvidence(allOk(), AT).items;
+    const [e1] = build(allOk()).items;
     expect(e1.title).toBe('Card payments failing in DE');
     expect(e1.excerpt).toBe('SEPA card authorisations time out.\nStarted 08:12 UTC.');
-    expect(e1.url).toBe(`${SITE}/browse/NBOPS-1`);
   });
 
-  it('maps comments with author, time and a focused-comment URL', () => {
-    const e2 = buildEvidence(allOk(), AT).items[1];
-    expect(e2.title).toBe('Comment by Jonas Weber at 2026-12-12T08:15:00.000+0000');
-    expect(e2.excerpt).toBe('Paging the payments on-call.');
-    expect(e2.url).toBe(`${SITE}/browse/NBOPS-1?focusedCommentId=20001`);
+  it('comment title: author · MM/DD HH:mm UTC — "first 60 chars…"', () => {
+    const { items } = build(allOk());
+    expect(items[1].title).toBe('Jonas Weber · 12/12 08:15 UTC — "Paging the payments on-call."');
+    // +0100 is converted to UTC; long text is cut at 60 characters with an ellipsis.
+    expect(items[2].title).toBe(
+      'Lena Vogel · 12/12 08:40 UTC — "Failover to the secondary DB completed at 08:39; card author…"',
+    );
+    expect(items[2].excerpt).toBe(LONG_COMMENT); // excerpt keeps the full text (up to 500)
   });
 
-  it('maps linked issues with relation, key, summary and status', () => {
-    const e4 = buildEvidence(allOk(), AT).items[3];
-    expect(e4.title).toBe('relates to PAY-1: Auth gateway [Open]');
+  it('linked issue title is "KEY: summary"; status is a separate field', () => {
+    const e4 = build(allOk()).items[3];
+    expect(e4.title).toBe('PAY-1: Auth gateway');
+    expect(e4.status).toBe('Open');
     expect(e4.excerpt).toBe('Gateway latency spike');
-    expect(e4.url).toBe(`${SITE}/browse/PAY-1`);
   });
 
-  it('maps Confluence results: base + webui URL, cleaned excerpt', () => {
-    const e6 = buildEvidence(allOk(), AT).items[5];
+  it('maps Confluence results with a cleaned excerpt', () => {
+    const e6 = build(allOk()).items[5];
     expect(e6.title).toBe('Card outage Runbook');
-    expect(e6.url).toBe(`${SITE}/wiki/spaces/PAYENG/pages/98001`);
     expect(e6.excerpt).toBe('Step 1: check the gateway & failover');
   });
 
@@ -160,22 +188,76 @@ describe('buildEvidence: transformation', () => {
     const long = '事故'.repeat(400) + '🔥'.repeat(10); // 810 code points
     const raw = allOk();
     raw.issue = { ok: true, value: { ...incident, fields: { ...incident.fields, description: long } } };
-    const [e1] = buildEvidence(raw, AT).items;
+    const [e1] = build(raw).items;
     expect(Array.from(e1.excerpt)).toHaveLength(EXCERPT_MAX);
     expect(e1.excerpt).toBe('事故'.repeat(250));
   });
 
   it('handles an issue with no description, links or comments', () => {
     const raw: RawEvidenceSources = {
-      issue: { ok: true, value: { key: 'NBOPS-9', self: `${SITE}/rest/api/3/issue/1`, fields: { summary: 'Quiet one' } } },
+      issue: { ok: true, value: { key: 'NBOPS-9', fields: { summary: 'Quiet one' } } },
       comments: { ok: true, value: { total: 0, comments: [] } },
       linkedIssues: [],
       confluence: { ok: true, value: { results: [] } },
     };
-    const { items, warnings } = buildEvidence(raw, AT);
+    const { items, warnings } = buildEvidence(raw, AT, 'NBOPS-9');
     expect(items).toHaveLength(1);
     expect(items[0].excerpt).toBe('');
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('comment titles', () => {
+  it('shortUtc formats Jira datetimes in UTC and passes unparseable values through', () => {
+    expect(shortUtc('2026-01-05T23:30:00.000-0200')).toBe('01/06 01:30 UTC');
+    expect(shortUtc('yesterday')).toBe('yesterday');
+  });
+
+  it('no ellipsis at exactly 60 characters; empty comment has no quote', () => {
+    const sixty = 'x'.repeat(60);
+    expect(commentTitle('A', '2026-12-12T08:15:00Z', sixty)).toBe(`A · 12/12 08:15 UTC — "${sixty}"`);
+    expect(commentTitle('A', '2026-12-12T08:15:00Z', '   ')).toBe('A · 12/12 08:15 UTC');
+  });
+
+  it('flattens newlines and counts CJK as one character each', () => {
+    const t = commentTitle('A', '2026-12-12T08:15:00Z', `第一行\n${'字'.repeat(70)}`);
+    expect(t).toBe(`A · 12/12 08:15 UTC — "第一行 ${'字'.repeat(56)}…"`);
+  });
+});
+
+describe('selectRelevantPages', () => {
+  const templates = [
+    page('1', '範本 - 會議記錄', 50),
+    page('2', '範本 - 決策說明文件', 49),
+    page('3', 'Template: Project plan', 48),
+  ];
+
+  it('drops the homepage and template pages', () => {
+    const results = [...templates, page('90000', 'Payments Engineering', 40), page('5', 'SEPA gateway', 10)];
+    expect(selectRelevantPages(results, '90000').map((r) => r.content!.id)).toEqual(['5']);
+  });
+
+  it('keeps 10 keyword pages plus up to 5 pinned pages, ordered by relevance', () => {
+    const keywordPages = Array.from({ length: 14 }, (_, i) => page(`k${i}`, `Gateway note ${i}`, 30 - i));
+    const pinnedPages = Array.from({ length: 7 }, (_, i) => page(`p${i}`, `Runbook ${i}`, 5 - i * 0.1));
+    const out = selectRelevantPages([...pinnedPages, ...keywordPages], null);
+    expect(out).toHaveLength(CONFLUENCE_PAGE_LIMIT + PINNED_PAGE_LIMIT);
+    expect(out.filter((r) => r.content!.id.startsWith('k'))).toHaveLength(10);
+    expect(out.filter((r) => r.content!.id.startsWith('p')).map((r) => r.content!.id)).toEqual(['p0', 'p1', 'p2', 'p3', 'p4']);
+    const scores = out.map((r) => r.score!);
+    expect(scores).toEqual([...scores].sort((a, b) => b - a));
+  });
+
+  it('pinned pages are kept even when they rank below 10 keyword pages', () => {
+    const keywordPages = Array.from({ length: 12 }, (_, i) => page(`k${i}`, `Gateway note ${i}`, 50 - i));
+    const out = selectRelevantPages([...keywordPages, page('pol', 'ICT Risk Policy', 0.1)], null);
+    expect(out.map((r) => r.content!.id)).toContain('pol');
+  });
+
+  it('keeps API order when results carry no score, and de-duplicates', () => {
+    const a = { ...page('a', 'A', 0), score: undefined };
+    const b = { ...page('b', 'B', 0), score: undefined };
+    expect(selectRelevantPages([a, b, a], null).map((r) => r.content!.id)).toEqual(['a', 'b']);
   });
 });
 
@@ -187,9 +269,18 @@ describe('contentHash', () => {
   });
 
   it('same content gives the same hash across runs and capture times', () => {
-    const a = buildEvidence(allOk(), AT).items;
-    const b = buildEvidence(allOk(), '2027-01-01T00:00:00.000Z').items;
+    const a = build(allOk()).items;
+    const b = buildEvidence(allOk(), '2027-01-01T00:00:00.000Z', 'NBOPS-1').items;
     expect(a.map((e) => e.contentHash)).toEqual(b.map((e) => e.contentHash));
+  });
+
+  it('status and URL are not part of the hash', () => {
+    const raw = allOk();
+    raw.linkedIssues[0] = {
+      key: 'PAY-1',
+      detail: { ok: true, value: linkedDetail('PAY-1', 'Auth gateway', 'Closed', 'Gateway latency spike') },
+    };
+    expect(build(raw).items[3].contentHash).toBe(build(allOk()).items[3].contentHash);
   });
 
   it('any change to title or excerpt changes the hash; the separator matters', () => {
@@ -207,16 +298,26 @@ describe('buildEvidence: partial failures', () => {
   it('Confluence without permission becomes a warning; Jira evidence is still collected', () => {
     const raw = allOk();
     raw.confluence = { ok: false, error: 'Confluence search: HTTP 403 {"message":"Forbidden"}' };
-    const { items, warnings } = buildEvidence(raw, AT);
+    const { items, warnings } = build(raw);
     expect(items.map((e) => e.source)).not.toContain('confluence-page');
     expect(items).toHaveLength(5);
     expect(warnings).toEqual([{ source: 'confluence-page', message: 'Confluence search: HTTP 403 {"message":"Forbidden"}' }]);
   });
 
+  it('homepage lookup failing is a warning; pages are still collected', () => {
+    const raw = allOk();
+    raw.spaceHomepageId = { ok: false, error: 'HTTP 401 scope does not match' };
+    const { items, warnings } = build(raw);
+    expect(items.filter((e) => e.source === 'confluence-page')).toHaveLength(2);
+    expect(warnings).toEqual([
+      { source: 'confluence-page', message: 'Could not look up the space homepage, so it is not excluded: HTTP 401 scope does not match' },
+    ]);
+  });
+
   it('one inaccessible linked issue is skipped with a warning naming it; ids stay contiguous', () => {
     const raw = allOk();
-    raw.linkedIssues[0] = { key: 'PAY-1', relation: 'relates to', detail: { ok: false, error: 'HTTP 404' } };
-    const { items, warnings } = buildEvidence(raw, AT);
+    raw.linkedIssues[0] = { key: 'PAY-1', detail: { ok: false, error: 'HTTP 404' } };
+    const { items, warnings } = build(raw);
     expect(items.map((e) => e.id)).toEqual(['E1', 'E2', 'E3', 'E4', 'E5', 'E6']);
     expect(items.find((e) => e.ref === 'PAY-1')).toBeUndefined();
     expect(warnings).toEqual([{ source: 'jira-linked-issue', ref: 'PAY-1', message: 'HTTP 404' }]);
@@ -225,7 +326,7 @@ describe('buildEvidence: partial failures', () => {
   it('comments failing still yields issue, links and pages', () => {
     const raw = allOk();
     raw.comments = { ok: false, error: 'Jira GET comments: HTTP 500' };
-    const { items, warnings } = buildEvidence(raw, AT);
+    const { items, warnings } = build(raw);
     expect(items.map((e) => e.source)).toEqual([
       'jira-issue',
       'jira-linked-issue',
@@ -236,20 +337,18 @@ describe('buildEvidence: partial failures', () => {
     expect(warnings).toHaveLength(1);
   });
 
-  it('issue failing: comments keep a site URL from their own self link', () => {
+  it('issue failing: comment links still use the incident key from context', () => {
     const raw = allOk();
     raw.issue = { ok: false, error: 'HTTP 403' };
-    const { items, warnings } = buildEvidence(raw, AT);
+    const { items, warnings } = build(raw);
     expect(items[0].source).toBe('jira-comment');
+    expect(items[0].url).toBe('/browse/NBOPS-1?focusedCommentId=20001');
     expect(warnings[0]).toEqual({ source: 'jira-issue', message: 'HTTP 403' });
   });
 
   it('everything failing returns no items and one warning per source, without throwing', () => {
     const fail = { ok: false as const, error: 'down' };
-    const { items, warnings } = buildEvidence(
-      { issue: fail, comments: fail, linkedIssues: [], confluence: fail },
-      AT,
-    );
+    const { items, warnings } = build({ issue: fail, comments: fail, linkedIssues: [], confluence: fail });
     expect(items).toEqual([]);
     expect(warnings.map((w) => w.source)).toEqual(['jira-issue', 'jira-comment', 'confluence-page']);
   });
@@ -258,7 +357,7 @@ describe('buildEvidence: partial failures', () => {
     const raw = allOk();
     raw.comments = { ok: true, value: { ...comments, total: 250 } };
     raw.linkedIssuesTotal = 30;
-    const { warnings } = buildEvidence(raw, AT);
+    const { warnings } = build(raw);
     expect(warnings).toEqual([
       { source: 'jira-comment', message: 'Only 2 of 250 comments were collected' },
       { source: 'jira-linked-issue', message: 'Only 2 of 30 linked issues were collected' },
@@ -266,11 +365,43 @@ describe('buildEvidence: partial failures', () => {
   });
 });
 
+describe('repairStoredUrls (records stored before relative URLs)', () => {
+  const old: EvidenceRecord = {
+    collectedAt: AT,
+    collectedBy: 'acc-1',
+    warnings: [],
+    items: [
+      { id: 'E1', source: 'jira-issue', ref: 'NBOPS-1', url: 'https://api.atlassian.com/browse/NBOPS-1', title: 't', excerpt: 'x', capturedAt: AT, contentHash: 'h1' },
+      { id: 'E2', source: 'jira-comment', ref: '20001', url: 'https://api.atlassian.com/browse/NBOPS-1?focusedCommentId=20001', title: 't', excerpt: 'x', capturedAt: AT, contentHash: 'h2' },
+      { id: 'E3', source: 'jira-linked-issue', ref: 'PAY-1', url: 'https://api.atlassian.com/browse/PAY-1', title: 't', excerpt: 'x', capturedAt: AT, contentHash: 'h3' },
+      { id: 'E4', source: 'confluence-page', ref: '98001', url: 'https://api.atlassian.com/ex/confluence/abc/wiki/spaces/PAYENG/pages/98001', title: 't', excerpt: 'x', capturedAt: AT, contentHash: 'h4' },
+    ],
+  };
+
+  it('rewrites only the URLs to site-relative paths; hashes and titles untouched', () => {
+    const fixed = repairStoredUrls(old, 'NBOPS-1');
+    expect(fixed.items.map((e) => e.url)).toEqual([
+      '/browse/NBOPS-1',
+      '/browse/NBOPS-1?focusedCommentId=20001',
+      '/browse/PAY-1',
+      '/wiki/spaces/PAYENG/pages/98001',
+    ]);
+    expect(fixed.items.map((e) => e.contentHash)).toEqual(['h1', 'h2', 'h3', 'h4']);
+    expect(old.items[0].url).toBe('https://api.atlassian.com/browse/NBOPS-1'); // input not mutated
+  });
+
+  it('leaves already-relative records unchanged', () => {
+    const current = build(allOk());
+    const rec: EvidenceRecord = { collectedAt: AT, collectedBy: 'a', ...current };
+    expect(repairStoredUrls(rec, 'NBOPS-1')).toEqual(rec);
+  });
+});
+
 describe('helpers', () => {
-  it('linkedIssueTargets: relation from the incident side, de-duplicated', () => {
+  it('linkedIssueTargets: de-duplicated keys with embedded summaries (used for keywords)', () => {
     expect(linkedIssueTargets(incident)).toEqual([
-      { key: 'PAY-1', relation: 'relates to' },
-      { key: 'PAY-2', relation: 'is blocked by' },
+      { key: 'PAY-1', summary: 'Auth gateway' },
+      { key: 'PAY-2', summary: 'DB failover' },
     ]);
   });
 
@@ -285,21 +416,20 @@ describe('helpers', () => {
 
   it('evidenceKey and record size', () => {
     expect(evidenceKey('NBOPS-1')).toBe('evidence:NBOPS-1');
-    const { items, warnings } = buildEvidence(allOk(), AT);
+    const { items, warnings } = build(allOk());
     const size = recordSizeBytes({ collectedAt: AT, collectedBy: 'acc-1', items, warnings });
     expect(size).toBeGreaterThan(0);
     expect(size).toBeLessThan(240 * 1024);
   });
 
-  it('worst case at the fetch limits still fits one KVS value', () => {
+  it('worst case at the fetch limits still fits one KVS value with headroom', () => {
     const item = {
-      id: 'E100', source: 'jira-comment' as const, ref: '1234567', url: `${SITE}/browse/NBOPS-1?focusedCommentId=1234567`,
-      title: 'Comment by Someone With A Long Name at 2026-12-12T08:15:00.000+0000',
-      excerpt: '事'.repeat(500), capturedAt: AT, contentHash: 'f'.repeat(64),
+      id: 'E100', source: 'jira-comment' as const, ref: '1234567', url: '/browse/NBOPS-1?focusedCommentId=1234567',
+      title: `Someone With A Long Name · 12/12 08:15 UTC — "${'事'.repeat(60)}…"`,
+      excerpt: '事'.repeat(500), capturedAt: AT, contentHash: 'f'.repeat(64), status: 'Waiting for support',
     };
-    // 1 incident + COMMENT_LIMIT comments + 20 linked + 10 pages, every excerpt 500 CJK chars (3 bytes each).
-    const items = Array.from({ length: 1 + COMMENT_LIMIT + LINKED_ISSUE_LIMIT + CONFLUENCE_PAGE_LIMIT }, () => item);
-    // Keep at least 25% headroom for long titles, URLs and warnings.
+    const count = 1 + COMMENT_LIMIT + LINKED_ISSUE_LIMIT + CONFLUENCE_PAGE_LIMIT + PINNED_PAGE_LIMIT;
+    const items = Array.from({ length: count }, () => item);
     expect(recordSizeBytes({ collectedAt: AT, collectedBy: 'acc-1', items, warnings: [] })).toBeLessThan(
       KVS_VALUE_LIMIT_BYTES * 0.75,
     );

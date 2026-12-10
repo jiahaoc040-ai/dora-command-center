@@ -19,6 +19,9 @@ permissions:
     - read:jira-work
     # GET /wiki/rest/api/search?cql=...          (Confluence REST v1: Classic scope search:confluence)
     - search:confluence
+    # GET /wiki/api/v2/spaces?keys=...           (Confluence REST v2: read:space:confluence)
+    # Only to read the space homepageId, so the homepage is not taken as evidence.
+    - read:space:confluence
     # RegulatoryCase records in Forge KVS (key case:{issueKey})
     - storage:app
 app:

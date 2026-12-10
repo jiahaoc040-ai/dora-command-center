@@ -75,7 +75,12 @@ function happyResponses(): Record<string, [number, unknown]> {
       fields: {
         summary: 'Card payments failing',
         description: text('Timeouts'),
-        issuelinks: [{ type: { outward: 'relates to', inward: 'relates to' }, outwardIssue: { key: 'PAY-1' } }],
+        issuelinks: [
+          {
+            type: { outward: 'relates to', inward: 'relates to' },
+            outwardIssue: { key: 'PAY-1', fields: { summary: 'SEPA DB connection pool exhausted' } },
+          },
+        ],
       },
     }],
     '/rest/api/3/issue/NBOPS-1/comment': [200, {
@@ -84,13 +89,18 @@ function happyResponses(): Record<string, [number, unknown]> {
     }],
     '/rest/api/3/issue/PAY-1': [200, { key: 'PAY-1', fields: { summary: 'Gateway', status: { name: 'Open' }, description: text('Latency') } }],
     '/wiki/rest/api/search': [200, {
-      _links: { base: `${SITE}/wiki` },
-      results: [{ excerpt: 'Steps', content: { id: '98001', title: 'Card Runbook', _links: { webui: '/spaces/PAYENG/pages/98001' } } }],
+      _links: { base: 'https://api.atlassian.com/ex/confluence/cloud-id/wiki' },
+      results: [
+        { excerpt: 'Steps', score: 5, content: { id: '98001', title: 'Card Runbook', _links: { webui: '/spaces/PAYENG/pages/98001' } } },
+        { excerpt: 'Home', score: 9, content: { id: '90000', title: 'Payments Engineering', _links: { webui: '/spaces/PAYENG/overview' } } },
+        { excerpt: '', score: 8, content: { id: '98100', title: '範本 - 會議記錄', _links: { webui: '/spaces/PAYENG/pages/98100' } } },
+      ],
     }],
+    '/wiki/api/v2/spaces': [200, { results: [{ id: '123', key: 'PAYENG', homepageId: '90000' }] }],
   };
 }
 
-type Result = { ok: boolean; error?: string; value?: { items: Array<{ id: string; source: string }>; warnings: unknown[]; collectedBy: string; collectedAt: string } };
+type Result = { ok: boolean; error?: string; value?: { items: Array<{ id: string; source: string; ref: string; url: string }>; warnings: unknown[]; collectedBy: string; collectedAt: string } };
 
 async function collect(ctx: unknown = context): Promise<Result> {
   return (await definitions.get('collectEvidence')!({ context: ctx })) as Result;
@@ -128,14 +138,46 @@ describe('collectEvidence resolver', () => {
     expect(store.get('evidence:NBOPS-1')).toEqual(r.value);
   });
 
-  it('uses the CQL, limits and excerpt strategy from the spec', async () => {
+  it('searches Confluence with keywords from the incident and linked summaries, ranked by relevance', async () => {
     store.set('case:NBOPS-1', classifiedCase);
     await collect();
-    const search = requested.find((u) => u.startsWith('/wiki/rest/api/search'))!;
-    expect(decodeURIComponent(search)).toContain('cql=space = "PAYENG" AND type = page ORDER BY lastmodified DESC');
-    expect(search).toContain('limit=10');
+    const search = decodeURIComponent(requested.find((u) => u.startsWith('/wiki/rest/api/search'))!);
+    expect(search).toContain(
+      'cql=space = "PAYENG" AND type = page AND (text ~ "\\"card payments\\"" OR text ~ "\\"connection pool\\"" OR ' +
+        'text ~ "SEPA" OR text ~ "DB" OR text ~ "exhausted" OR ' +
+        'title ~ "Runbook" OR title ~ "Policy" OR title ~ "\\"Service Overview\\"")&',
+    );
+    expect(search).not.toContain('ORDER BY');
+    expect(search).toContain('limit=30');
     expect(search).toContain('excerpt=indexed_unescaped');
+    expect(requested).toContain('/wiki/api/v2/spaces?keys=PAYENG&limit=1');
     expect(requested).toContain('/rest/api/3/issue/NBOPS-1/comment?orderBy=created&maxResults=50');
+  });
+
+  it('drops the space homepage and template pages; links are site-relative', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    const r = await collect();
+    const pages = r.value!.items.filter((e) => e.source === 'confluence-page');
+    expect(pages.map((p) => p.ref)).toEqual(['98001']);
+    expect(pages[0].url).toBe('/wiki/spaces/PAYENG/pages/98001');
+    expect(r.value!.items.every((e) => e.url.startsWith('/'))).toBe(true);
+  });
+
+  it('getPanelData repairs api.atlassian.com links in records stored before the fix', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    store.set('evidence:NBOPS-1', {
+      collectedAt: '2026-12-12T08:50:00.000Z',
+      collectedBy: 'acc-123',
+      warnings: [],
+      items: [
+        { id: 'E1', source: 'jira-linked-issue', ref: 'PAY-1', url: 'https://api.atlassian.com/browse/PAY-1', title: 't', excerpt: 'x', capturedAt: 'x', contentHash: 'h' },
+      ],
+    });
+    const data = (await definitions.get('getPanelData')!({ context })) as {
+      evidence: { ok: boolean; value: { items: Array<{ url: string; contentHash: string }> } };
+    };
+    expect(data.evidence.value.items[0].url).toBe('/browse/PAY-1');
+    expect(data.evidence.value.items[0].contentHash).toBe('h');
   });
 
   it('Confluence 403 is a warning; the Jira evidence is still stored', async () => {

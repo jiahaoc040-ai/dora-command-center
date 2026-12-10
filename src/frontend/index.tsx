@@ -17,6 +17,7 @@ import ForgeReconciler, {
   Text,
   TextArea,
   Textfield,
+  Tooltip,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { computeDeadlines, formatRemaining, msRemaining } from '../domain/deadlines';
@@ -24,6 +25,7 @@ import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
 import type {
   CaseResult,
+  Evidence,
   EvidenceRecord,
   EvidenceResult,
   EvidenceSource,
@@ -224,6 +226,49 @@ const SOURCE_LABEL: Record<EvidenceSource, { text: string; appearance: 'default'
   'confluence-page': { text: 'Confluence', appearance: 'success' },
 };
 
+/** Display-only shortening so title and hash stay on one line; the stored title is unchanged. */
+const TITLE_DISPLAY_CHARS = 72;
+const shorten = (s: string, max = TITLE_DISPLAY_CHARS) => {
+  const chars = Array.from(s);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : s;
+};
+
+const STATUS_APPEARANCE = (status: string): 'success' | 'inprogress' | 'default' =>
+  /done|closed|resolved|complete/i.test(status) ? 'success' : /progress|review|waiting/i.test(status) ? 'inprogress' : 'default';
+
+/**
+ * One evidence item: id, source, title link, status (linked issues) and hash
+ * on one line; the excerpt is collapsed behind a toggle.
+ */
+const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
+  const [open, setOpen] = useState(false);
+  const shown = shorten(e.title);
+  const title = e.url ? (
+    <Link href={e.url} openNewTab>
+      {shown}
+    </Link>
+  ) : (
+    <Text>{shown}</Text>
+  );
+  return (
+    <Stack space="space.050">
+      <Inline space="space.100" alignBlock="center">
+        <Strong>{e.id}</Strong>
+        <Lozenge appearance={SOURCE_LABEL[e.source].appearance}>{SOURCE_LABEL[e.source].text}</Lozenge>
+        {shown !== e.title ? <Tooltip content={e.title}>{title}</Tooltip> : title}
+        {e.status ? <Lozenge appearance={STATUS_APPEARANCE(e.status)}>{e.status}</Lozenge> : null}
+        <Code>{e.contentHash.slice(0, 8)}</Code>
+        {e.excerpt ? (
+          <Button appearance="subtle" spacing="compact" onClick={() => setOpen(!open)}>
+            {open ? 'Hide excerpt' : 'Show excerpt'}
+          </Button>
+        ) : null}
+      </Inline>
+      {open && e.excerpt ? <Text>{e.excerpt}</Text> : null}
+    </Stack>
+  );
+};
+
 /**
  * Evidence Registry, shown once the case is classified as major:
  *   not collected -> Collect evidence
@@ -302,18 +347,7 @@ const EvidenceSection = ({
           ) : null}
 
           {evidence.items.map((e) => (
-            <Inline key={e.id} space="space.100" alignBlock="center" shouldWrap>
-              <Strong>{e.id}</Strong>
-              <Lozenge appearance={SOURCE_LABEL[e.source].appearance}>{SOURCE_LABEL[e.source].text}</Lozenge>
-              {e.url ? (
-                <Link href={e.url} openNewTab>
-                  {e.title}
-                </Link>
-              ) : (
-                <Text>{e.title}</Text>
-              )}
-              <Code>{e.contentHash.slice(0, 8)}</Code>
-            </Inline>
+            <EvidenceRow key={e.id} evidence={e} />
           ))}
 
           <Inline space="space.100" alignBlock="center">

@@ -5,19 +5,21 @@ import type { CaseResult, EvidenceResult, PanelData, Section, IncidentInfo, Runb
 import {
   buildEvidence,
   COMMENT_LIMIT,
-  CONFLUENCE_PAGE_LIMIT,
+  CONFLUENCE_SEARCH_LIMIT,
   evidenceKey,
   isEvidenceRecord,
   KVS_VALUE_LIMIT_BYTES,
   LINKED_ISSUE_LIMIT,
   linkedIssueTargets,
   recordSizeBytes,
+  repairStoredUrls,
   type ConfluenceSearchResponse,
   type EvidenceRecord,
   type JiraCommentPage,
   type JiraIssueResponse,
   type LinkedIssueFetch,
 } from '../domain/evidence';
+import { buildRelevantPagesCql, extractKeywords } from '../domain/keywords';
 import {
   caseKey,
   panelState,
@@ -160,20 +162,42 @@ function fetchLinkedIssue(key: string): Promise<Section<JiraIssueResponse>> {
   );
 }
 
-async function fetchConfluencePages(): Promise<Section<ConfluenceSearchResponse>> {
+/**
+ * Pages in RUNBOOK_SPACE_KEY matching the incident's keywords, plus Runbook /
+ * Policy / Service Overview pages, ranked by relevance (no ORDER BY). More
+ * results than needed are requested so templates and the homepage can be
+ * dropped in selectRelevantPages. Scope: search:confluence.
+ */
+async function fetchConfluencePages(keywords: string[]): Promise<Section<ConfluenceSearchResponse>> {
   const key = runbookSpaceKey();
   if (!key.ok) return key;
+  const cql = buildRelevantPagesCql(key.value, keywords);
   // excerpt=indexed_unescaped: plain-text excerpt from the index, no highlight markup.
-  // Scope: search:confluence (same scope as the Runbook list, no new scope).
-  const cql = `space = "${key.value}" AND type = page ORDER BY lastmodified DESC`;
   return fetchJson('Confluence search', () =>
     api
       .asUser()
       .requestConfluence(
-        route`/wiki/rest/api/search?cql=${cql}&limit=${CONFLUENCE_PAGE_LIMIT}&excerpt=indexed_unescaped`,
+        route`/wiki/rest/api/search?cql=${cql}&limit=${CONFLUENCE_SEARCH_LIMIT}&excerpt=indexed_unescaped`,
         jsonHeaders,
       ),
   );
+}
+
+/**
+ * homepageId of RUNBOOK_SPACE_KEY, so the space homepage is not taken as
+ * evidence. v2 GET /spaces?keys= is the only documented source of the id.
+ * Scope: read:space:confluence.
+ */
+async function fetchSpaceHomepageId(): Promise<Section<string | null>> {
+  const key = runbookSpaceKey();
+  if (!key.ok) return key;
+  const res = await fetchJson<{ results?: Array<{ key?: string; homepageId?: string | number | null }> }>(
+    'Confluence GET space',
+    () => api.asUser().requestConfluence(route`/wiki/api/v2/spaces?keys=${key.value}&limit=${1}`, jsonHeaders),
+  );
+  if (!res.ok) return res;
+  const space = res.value.results?.find((s) => s.key === key.value) ?? res.value.results?.[0];
+  return { ok: true, value: space?.homepageId != null ? String(space.homepageId) : null };
 }
 
 async function getEvidence(issueKey: string): Promise<Section<EvidenceRecord | null>> {
@@ -182,7 +206,9 @@ async function getEvidence(issueKey: string): Promise<Section<EvidenceRecord | n
   if (!isEvidenceRecord(stored)) {
     return { ok: false, error: `Stored evidence for ${issueKey} has an unexpected shape` };
   }
-  return { ok: true, value: { ...stored, warnings: stored.warnings ?? [] } };
+  // Records from before site-relative URLs linked to api.atlassian.com (404):
+  // repair the links on read. Titles, excerpts and hashes are left as captured.
+  return { ok: true, value: repairStoredUrls(stored, issueKey) };
 }
 
 async function getRegulatoryCase(issueKey: string): Promise<Section<RegulatoryCase | null>> {
@@ -284,9 +310,9 @@ resolver.define(
 
 /**
  * Collects all evidence for the incident and overwrites evidence:{issueKey}.
- * Synchronous: well under the 25 s UI resolver limit for the bounded fetches
- * (1 issue + 1 comment page + <=20 linked issues + 1 search, in two parallel
- * rounds). durationMs is returned so the panel can show the real timing.
+ * Synchronous: well under the 25 s UI resolver limit for the bounded fetches,
+ * in two parallel rounds: (issue, comments, space homepage), then
+ * (<=20 linked issues, 1 Confluence search). durationMs is returned so the panel can show the real timing.
  */
 resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> => {
   const started = Date.now();
@@ -304,22 +330,33 @@ resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> 
     }
 
     // Round 1: independent sources in parallel.
-    const [issue, comments, confluence] = await Promise.all([
+    const [issue, comments, spaceHomepageId] = await Promise.all([
       fetchEvidenceIssue(issueKey),
       fetchComments(issueKey),
-      fetchConfluencePages(),
+      fetchSpaceHomepageId(),
     ]);
 
-    // Round 2: linked issues (their descriptions are not embedded in issuelinks).
+    // Round 2: linked issues (descriptions are not embedded in issuelinks) and
+    // the Confluence search, whose keywords come from the incident and link summaries.
     const targets = issue.ok ? linkedIssueTargets(issue.value) : [];
-    const linkedIssues: LinkedIssueFetch[] = await Promise.all(
-      targets.slice(0, LINKED_ISSUE_LIMIT).map(async (t) => ({ ...t, detail: await fetchLinkedIssue(t.key) })),
-    );
+    const keywords = extractKeywords([
+      issue.ok ? issue.value.fields.summary : undefined,
+      ...targets.map((t) => t.summary),
+    ]);
+    const [linkedIssues, confluence] = await Promise.all([
+      Promise.all(
+        targets
+          .slice(0, LINKED_ISSUE_LIMIT)
+          .map(async (t): Promise<LinkedIssueFetch> => ({ key: t.key, detail: await fetchLinkedIssue(t.key) })),
+      ),
+      fetchConfluencePages(keywords),
+    ]);
 
     const collectedAt = new Date().toISOString();
     const { items, warnings } = buildEvidence(
-      { issue, comments, linkedIssues, linkedIssuesTotal: targets.length, confluence },
+      { issue, comments, linkedIssues, linkedIssuesTotal: targets.length, confluence, spaceHomepageId },
       collectedAt,
+      issueKey,
     );
 
     // Do not replace an earlier good snapshot with an empty one.
@@ -335,7 +372,7 @@ resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> 
     await kvs.set(evidenceKey(issueKey), record);
 
     const durationMs = Date.now() - started;
-    console.log('collectEvidence', issueKey, `${items.length} items`, `${warnings.length} warnings`, `${size} bytes`, `${durationMs} ms`);
+    console.log('collectEvidence', issueKey, `keywords=${JSON.stringify(keywords)}`, `${items.length} items`, `${warnings.length} warnings`, `${size} bytes`, `${durationMs} ms`);
     return { ok: true, value: record, durationMs };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
