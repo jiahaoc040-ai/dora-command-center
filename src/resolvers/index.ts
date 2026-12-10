@@ -1,9 +1,26 @@
 import Resolver from '@forge/resolver';
 import api, { route, type APIResponse } from '@forge/api';
 import { kvs } from '@forge/kvs';
-import type { CaseResult, PanelData, Section, IncidentInfo, RunbookLink } from '../shared/types';
+import type { CaseResult, EvidenceResult, PanelData, Section, IncidentInfo, RunbookLink } from '../shared/types';
+import {
+  buildEvidence,
+  COMMENT_LIMIT,
+  CONFLUENCE_PAGE_LIMIT,
+  evidenceKey,
+  isEvidenceRecord,
+  KVS_VALUE_LIMIT_BYTES,
+  LINKED_ISSUE_LIMIT,
+  linkedIssueTargets,
+  recordSizeBytes,
+  type ConfluenceSearchResponse,
+  type EvidenceRecord,
+  type JiraCommentPage,
+  type JiraIssueResponse,
+  type LinkedIssueFetch,
+} from '../domain/evidence';
 import {
   caseKey,
+  panelState,
   classifyAsMajor,
   isRegulatoryCase,
   openCase,
@@ -51,15 +68,23 @@ async function getIncident(issueKey: string): Promise<Section<IncidentInfo>> {
   };
 }
 
-async function getRunbooks(): Promise<Section<RunbookLink[]>> {
+/** RUNBOOK_SPACE_KEY, validated before it is put into CQL. */
+function runbookSpaceKey(): Section<string> {
   const spaceKey = process.env[SPACE_KEY_ENV];
   if (!spaceKey) {
     return { ok: false, error: `Variable ${SPACE_KEY_ENV} is not set (forge variables set ${SPACE_KEY_ENV} <KEY>)` };
   }
-  // Space keys are alphanumeric; personal spaces start with "~". Validate before putting it in CQL.
+  // Space keys are alphanumeric; personal spaces start with "~".
   if (!/^~?[A-Za-z0-9_-]+$/.test(spaceKey)) {
     return { ok: false, error: `${SPACE_KEY_ENV} "${spaceKey}" is not a valid space key` };
   }
+  return { ok: true, value: spaceKey };
+}
+
+async function getRunbooks(): Promise<Section<RunbookLink[]>> {
+  const key = runbookSpaceKey();
+  if (!key.ok) return key;
+  const spaceKey = key.value;
 
   // v2 GET /pages?title= filters by title but the docs do not promise "contains",
   // so use CQL's CONTAINS operator (~). Scope: search:confluence.
@@ -91,6 +116,73 @@ async function getRunbooks(): Promise<Section<RunbookLink[]>> {
         url: base + (r.content!._links?.webui ?? r.url ?? ''),
       })),
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// Evidence Registry: fetch only. What becomes evidence is decided in
+// domain/evidence.ts (buildEvidence), which is unit tested.
+// ---------------------------------------------------------------------------
+
+/** Never throws: any failure (HTTP or network) becomes { ok: false }. */
+async function fetchJson<T>(what: string, call: () => Promise<APIResponse>): Promise<Section<T>> {
+  try {
+    const res = await call();
+    if (!res.ok) return failure(res, what);
+    return { ok: true, value: (await res.json()) as T };
+  } catch (e) {
+    return { ok: false, error: `${what}: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+const jsonHeaders = { headers: { Accept: 'application/json' } };
+
+function fetchEvidenceIssue(issueKey: string): Promise<Section<JiraIssueResponse>> {
+  return fetchJson('Jira GET issue', () =>
+    api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=summary,description,issuelinks`, jsonHeaders),
+  );
+}
+
+function fetchComments(issueKey: string): Promise<Section<JiraCommentPage>> {
+  return fetchJson('Jira GET comments', () =>
+    api
+      .asUser()
+      .requestJira(
+        route`/rest/api/3/issue/${issueKey}/comment?orderBy=created&maxResults=${COMMENT_LIMIT}`,
+        jsonHeaders,
+      ),
+  );
+}
+
+function fetchLinkedIssue(key: string): Promise<Section<JiraIssueResponse>> {
+  return fetchJson(`Jira GET linked issue ${key}`, () =>
+    api.asUser().requestJira(route`/rest/api/3/issue/${key}?fields=summary,status,description`, jsonHeaders),
+  );
+}
+
+async function fetchConfluencePages(): Promise<Section<ConfluenceSearchResponse>> {
+  const key = runbookSpaceKey();
+  if (!key.ok) return key;
+  // excerpt=indexed_unescaped: plain-text excerpt from the index, no highlight markup.
+  // Scope: search:confluence (same scope as the Runbook list, no new scope).
+  const cql = `space = "${key.value}" AND type = page ORDER BY lastmodified DESC`;
+  return fetchJson('Confluence search', () =>
+    api
+      .asUser()
+      .requestConfluence(
+        route`/wiki/rest/api/search?cql=${cql}&limit=${CONFLUENCE_PAGE_LIMIT}&excerpt=indexed_unescaped`,
+        jsonHeaders,
+      ),
+  );
+}
+
+async function getEvidence(issueKey: string): Promise<Section<EvidenceRecord | null>> {
+  const stored = await kvs.get<unknown>(evidenceKey(issueKey));
+  if (stored === undefined || stored === null) return { ok: true, value: null };
+  if (!isEvidenceRecord(stored)) {
+    return { ok: false, error: `Stored evidence for ${issueKey} has an unexpected shape` };
+  }
+  return { ok: true, value: { ...stored, warnings: stored.warnings ?? [] } };
 }
 
 async function getRegulatoryCase(issueKey: string): Promise<Section<RegulatoryCase | null>> {
@@ -128,15 +220,17 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
       incident: { ok: false, error },
       regulatoryCase: { ok: false, error },
       runbooks: { ok: false, error },
+      evidence: { ok: false, error },
     };
   }
   // Independent sections: one failure must not hide the others.
-  const [incident, regulatoryCase, runbooks] = await Promise.all([
+  const [incident, regulatoryCase, runbooks, evidence] = await Promise.all([
     getIncident(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
     getRegulatoryCase(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
     getRunbooks().catch((e: unknown) => ({ ok: false as const, error: String(e) })),
+    getEvidence(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
   ]);
-  return { incident, regulatoryCase, runbooks };
+  return { incident, regulatoryCase, runbooks, evidence };
 });
 
 resolver.define(
@@ -187,5 +281,65 @@ resolver.define(
     }
   },
 );
+
+/**
+ * Collects all evidence for the incident and overwrites evidence:{issueKey}.
+ * Synchronous: well under the 25 s UI resolver limit for the bounded fetches
+ * (1 issue + 1 comment page + <=20 linked issues + 1 search, in two parallel
+ * rounds). durationMs is returned so the panel can show the real timing.
+ */
+resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> => {
+  const started = Date.now();
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  const collectedBy: string | undefined = context.accountId;
+  if (!collectedBy) return { ok: false, error: 'No accountId in resolver context' };
+
+  try {
+    // Server-side gate: evidence only for cases classified as major.
+    const existingCase = await getRegulatoryCase(issueKey);
+    if (!existingCase.ok) return existingCase;
+    if (panelState(existingCase.value) !== 'classified') {
+      return { ok: false, error: 'Evidence can only be collected after the case is classified as major' };
+    }
+
+    // Round 1: independent sources in parallel.
+    const [issue, comments, confluence] = await Promise.all([
+      fetchEvidenceIssue(issueKey),
+      fetchComments(issueKey),
+      fetchConfluencePages(),
+    ]);
+
+    // Round 2: linked issues (their descriptions are not embedded in issuelinks).
+    const targets = issue.ok ? linkedIssueTargets(issue.value) : [];
+    const linkedIssues: LinkedIssueFetch[] = await Promise.all(
+      targets.slice(0, LINKED_ISSUE_LIMIT).map(async (t) => ({ ...t, detail: await fetchLinkedIssue(t.key) })),
+    );
+
+    const collectedAt = new Date().toISOString();
+    const { items, warnings } = buildEvidence(
+      { issue, comments, linkedIssues, linkedIssuesTotal: targets.length, confluence },
+      collectedAt,
+    );
+
+    // Do not replace an earlier good snapshot with an empty one.
+    if (items.length === 0) {
+      return { ok: false, error: `No evidence could be collected: ${warnings.map((w) => w.message).join('; ')}` };
+    }
+
+    const record: EvidenceRecord = { collectedAt, collectedBy, items, warnings };
+    const size = recordSizeBytes(record);
+    if (size > KVS_VALUE_LIMIT_BYTES) {
+      return { ok: false, error: `Evidence record is ${size} bytes, over the KVS value limit of ${KVS_VALUE_LIMIT_BYTES}` };
+    }
+    await kvs.set(evidenceKey(issueKey), record);
+
+    const durationMs = Date.now() - started;
+    console.log('collectEvidence', issueKey, `${items.length} items`, `${warnings.length} warnings`, `${size} bytes`, `${durationMs} ms`);
+    return { ok: true, value: record, durationMs };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
 
 export const handler = resolver.getDefinitions();

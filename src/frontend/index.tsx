@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Button,
   Checkbox,
+  Code,
   Heading,
   Inline,
   Label,
@@ -21,7 +22,16 @@ import { invoke } from '@forge/bridge';
 import { computeDeadlines, formatRemaining, msRemaining } from '../domain/deadlines';
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
-import type { CaseResult, IncidentInfo, PanelData, RegulatoryCase, RunbookLink } from '../shared/types';
+import type {
+  CaseResult,
+  EvidenceRecord,
+  EvidenceResult,
+  EvidenceSource,
+  IncidentInfo,
+  PanelData,
+  RegulatoryCase,
+  RunbookLink,
+} from '../shared/types';
 
 const fmtUtc = (d: Date) => `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
@@ -207,6 +217,117 @@ const RegulatoryCaseSection = ({
   );
 };
 
+const SOURCE_LABEL: Record<EvidenceSource, { text: string; appearance: 'default' | 'inprogress' | 'new' | 'success' }> = {
+  'jira-issue': { text: 'Incident', appearance: 'inprogress' },
+  'jira-comment': { text: 'Comment', appearance: 'default' },
+  'jira-linked-issue': { text: 'Linked issue', appearance: 'new' },
+  'confluence-page': { text: 'Confluence', appearance: 'success' },
+};
+
+/**
+ * Evidence Registry, shown once the case is classified as major:
+ *   not collected -> Collect evidence
+ *   collected     -> list + Refresh evidence (overwrites, new collectedAt)
+ * Sources that failed are shown as warnings; the rest is still kept.
+ */
+const EvidenceSection = ({
+  evidence,
+  onEvidenceChange,
+}: {
+  evidence: EvidenceRecord | null;
+  onEvidenceChange: (record: EvidenceRecord) => void;
+}) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
+
+  const collect = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = (await invoke<EvidenceResult>('collectEvidence')) as EvidenceResult;
+      if (result.ok) {
+        onEvidenceChange(result.value);
+        setLastDurationMs(result.durationMs);
+      } else {
+        setError(result.error);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Stack space="space.100">
+      {error ? (
+        <SectionMessage appearance="error" title="Evidence collection failed">
+          <Text>{error}</Text>
+        </SectionMessage>
+      ) : null}
+
+      {evidence === null ? (
+        <Stack space="space.100">
+          <Text>No evidence has been collected for this incident yet.</Text>
+          <Inline space="space.100" alignBlock="center">
+            <Button appearance="primary" isDisabled={busy} onClick={collect}>
+              Collect evidence
+            </Button>
+            {busy ? <Spinner size="small" label="Collecting evidence" /> : null}
+          </Inline>
+        </Stack>
+      ) : (
+        <Stack space="space.100">
+          <Text>
+            <Strong>
+              Evidence ({evidence.items.length} items, collected at {fmtUtc(new Date(evidence.collectedAt))})
+            </Strong>
+            {lastDurationMs !== null ? ` in ${(lastDurationMs / 1000).toFixed(1)} s` : ''}
+          </Text>
+
+          {evidence.warnings.length > 0 ? (
+            <SectionMessage appearance="warning" title="Some sources could not be collected">
+              <List type="unordered">
+                {evidence.warnings.map((w, i) => (
+                  <ListItem key={`${w.source}-${w.ref ?? ''}-${i}`}>
+                    <Text>
+                      {SOURCE_LABEL[w.source].text}
+                      {w.ref ? ` ${w.ref}` : ''}: {w.message}
+                    </Text>
+                  </ListItem>
+                ))}
+              </List>
+            </SectionMessage>
+          ) : null}
+
+          {evidence.items.map((e) => (
+            <Inline key={e.id} space="space.100" alignBlock="center" shouldWrap>
+              <Strong>{e.id}</Strong>
+              <Lozenge appearance={SOURCE_LABEL[e.source].appearance}>{SOURCE_LABEL[e.source].text}</Lozenge>
+              {e.url ? (
+                <Link href={e.url} openNewTab>
+                  {e.title}
+                </Link>
+              ) : (
+                <Text>{e.title}</Text>
+              )}
+              <Code>{e.contentHash.slice(0, 8)}</Code>
+            </Inline>
+          ))}
+
+          <Inline space="space.100" alignBlock="center">
+            <Button isDisabled={busy} onClick={collect}>
+              Refresh evidence
+            </Button>
+            {busy ? <Spinner size="small" label="Refreshing evidence" /> : null}
+          </Inline>
+        </Stack>
+      )}
+    </Stack>
+  );
+};
+
 const Runbooks = ({ runbooks }: { runbooks: RunbookLink[] }) =>
   runbooks.length === 0 ? (
     <Text>No pages with "Runbook" in the title in the configured space.</Text>
@@ -243,7 +364,8 @@ const App = () => {
   if (fatal) return <ErrorBox title="Resolver call failed" error={fatal} />;
   if (!data) return <Spinner label="Loading incident" />;
 
-  const { incident, regulatoryCase, runbooks } = data;
+  const { incident, regulatoryCase, runbooks, evidence } = data;
+  const classified = regulatoryCase.ok && panelState(regulatoryCase.value) === 'classified';
   return (
     <Stack space="space.200">
       <Heading size="small">Incident</Heading>
@@ -275,6 +397,22 @@ const App = () => {
           error={regulatoryCase.ok ? 'Incident unavailable.' : regulatoryCase.error}
         />
       )}
+
+      {classified ? (
+        <>
+          <Heading size="small">Evidence registry</Heading>
+          {evidence.ok ? (
+            <EvidenceSection
+              evidence={evidence.value}
+              onEvidenceChange={(record) =>
+                setData((prev) => (prev ? { ...prev, evidence: { ok: true, value: record } } : prev))
+              }
+            />
+          ) : (
+            <ErrorBox title="Could not read stored evidence" error={evidence.error} />
+          )}
+        </>
+      ) : null}
 
       <Heading size="small">Runbooks</Heading>
       {runbooks.ok ? <Runbooks runbooks={runbooks.value} /> : <ErrorBox title="Could not read Confluence" error={runbooks.error} />}

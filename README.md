@@ -10,6 +10,15 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel` and one resolver. Th
      frontend-supplied value)
   3. classified: countdowns to the DORA initial, intermediate and final report deadlines
 - the pages in one Confluence space whose title contains "Runbook"
+- once classified as major, the **Evidence registry** (KVS key `evidence:{issueKey}`):
+  **Collect evidence** snapshots the incident (summary + description), each comment,
+  each linked issue (key, summary, status, description), and the 10 most recently
+  modified pages in `RUNBOOK_SPACE_KEY` (title, URL, search excerpt). Each item gets an
+  id (E1, E2...), a 500-character excerpt and a SHA-256 `contentHash` of
+  `title + "\n" + excerpt`. **Refresh evidence** overwrites the snapshot. Sources the
+  user cannot read are listed as warnings and the rest is still stored; a collection
+  that yields nothing never overwrites an earlier snapshot. Limits: 50 comments,
+  20 linked issues, 10 pages (worst case ~146 KiB of the 240 KiB KVS value limit).
 
 No Jira custom fields are required; classification state lives entirely in KVS.
 
@@ -51,9 +60,12 @@ Adding the `storage:app` scope requires reinstalling/upgrading the app on the si
 |---|---|
 | `manifest.yml` | issue panel, resolver, scopes, Jira + Confluence compatibility |
 | `src/index.ts` | function entry (`index.handler`) |
-| `src/resolvers/index.ts` | `getPanelData`, `openRegulatoryCase`, `classifyAsMajor`: Jira issue, KVS case, Confluence CQL search |
+| `src/resolvers/index.ts` | `getPanelData`, `openRegulatoryCase`, `classifyAsMajor`, `collectEvidence`: fetch + KVS only |
 | `src/frontend/index.tsx` | UI Kit panel (case state machine) |
 | `src/domain/deadlines.ts` | pure deadline engine (UTC) |
 | `src/domain/regulatoryCase.ts` | pure case lifecycle: open -> classify as major, validation |
+| `src/domain/evidence.ts` | pure evidence builder: API responses -> `Evidence[]` + warnings, SHA-256 |
+| `src/domain/adf.ts` | Atlassian Document Format -> plain text |
+| `src/resolvers/collectEvidence.test.ts` | resolver wiring test with Forge APIs mocked |
 | `src/domain/jiraDate.ts` | parser for Jira's `+0200` offset format |
 | `src/shared/types.ts` | types shared by resolver and frontend |
