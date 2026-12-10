@@ -1,0 +1,34 @@
+modules:
+  jira:issuePanel:
+    - key: dora-incident-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: DORA Command Center
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  function:
+    - key: resolver
+      handler: index.handler
+resources:
+  - key: main
+    path: src/frontend/index.tsx
+permissions:
+  scopes:
+    # GET /rest/api/3/issue/{key}?expand=names  (Jira REST v3: Classic scope read:jira-work)
+    - read:jira-work
+    # GET /wiki/rest/api/search?cql=...          (Confluence REST v1: Classic scope search:confluence)
+    - search:confluence
+app:
+  # Placeholder. `forge register` replaces it with a real app ID.
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  runtime:
+    name: nodejs24.x
+  # Multiple-app compatibility: Jira is required (the panel lives there and it owns
+  # install/uninstall, storage and data residency); Confluence is optional and is
+  # connected afterwards with `forge install -p confluence`.
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
