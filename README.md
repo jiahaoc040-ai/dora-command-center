@@ -16,7 +16,10 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
      "Overdue by Xh Ym"; an approved report shows "Approved" or "Approved late".
 - **Load NovaBank demo scenario** (no-case state; one demo per project, KVS `demo:{projectKey}`):
   creates in the current project the NBOPS-1 incident (type Incident, else the first non-subtask
-  type), PAY-1/2/3 linked with "Relates" (PAY-1 and PAY-2 moved to a Done-category status when the
+  type; priority Highest from `GET /rest/api/3/priority`, and if the priority field is not on the
+  create screen the incident is created again without it, with a warning), PAY-1/2/3 linked with
+  "Relates" (their "NBOPS-1" is replaced with the new incident key by `PUT /rest/api/3/issue/{key}`;
+  a failure is a warning; PAY-1 and PAY-2 moved to a Done-category status when the
   workflow offers a transition, otherwise a warning; PAY-3 stays), and the four timeline comments.
   Texts are the NovaBank originals (`src/domain/demoScenario.ts`); every `HH:MM UTC` is generated
   from the load time (outage start -108 min, alert -105, DB pool exhausted -95, declared major -80,

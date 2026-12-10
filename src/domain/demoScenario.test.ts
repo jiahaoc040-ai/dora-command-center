@@ -3,6 +3,10 @@ import { computeDeadlines } from './deadlines';
 import {
   adfDoc,
   createdElementNumbers,
+  demoIncidentFields,
+  descriptionWithIncidentKey,
+  findPriorityId,
+  isPriorityFieldError,
   doneTransition,
   demoComments,
   demoIncident,
@@ -190,5 +194,51 @@ describe('bulk results and transitions', () => {
       ]),
     ).toBe('41');
     expect(doneTransition([{ id: '11', to: { statusCategory: { key: 'new' } } }])).toBeNull();
+  });
+});
+
+describe('priority Highest', () => {
+  const t = demoTimeline(NOW);
+
+  it('finds the id of Highest by name, case-insensitive', () => {
+    expect(findPriorityId([{ id: '2', name: 'High' }, { id: '1', name: 'highest' }], 'Highest')).toBe('1');
+    expect(findPriorityId([{ id: '2', name: 'High' }], 'Highest')).toBeNull();
+  });
+
+  it('only the incident carries the priority, and only when the id is known', () => {
+    const body = demoIssueUpdates('OPS', '10', '20', t, '1');
+    expect(body.issueUpdates[0].fields).toMatchObject({ priority: { id: '1' } });
+    expect(body.issueUpdates.slice(1).some((u) => 'priority' in u.fields)).toBe(false);
+    expect('priority' in demoIssueUpdates('OPS', '10', '20', t).issueUpdates[0].fields).toBe(false);
+    expect('priority' in demoIncidentFields('OPS', '10', t, null)).toBe(false);
+  });
+
+  it('recognises an element error about the priority field', () => {
+    expect(isPriorityFieldError({ elementErrors: { errors: { priority: "Field 'priority' cannot be set. It is not on the appropriate screen, or unknown." } } })).toBe(true);
+    expect(isPriorityFieldError({ elementErrors: { errors: { summary: 'required' } } })).toBe(false);
+    expect(isPriorityFieldError({ elementErrors: {} })).toBe(false);
+    expect(isPriorityFieldError(undefined)).toBe(false);
+  });
+});
+
+describe('related issues point at the created incident', () => {
+  const linked = demoLinkedIssues(demoTimeline(NOW));
+  const text = (adf: unknown) =>
+    JSON.stringify(adf);
+
+  it('replaces every NBOPS-1 with the new key', () => {
+    for (const issue of linked) {
+      expect(issue.description).toContain('NBOPS-1');
+      const adf = descriptionWithIncidentKey(issue, 'OPS-42');
+      expect(text(adf)).not.toContain('NBOPS-1');
+      expect(text(adf)).toContain('OPS-42');
+    }
+    expect(text(descriptionWithIncidentKey(linked[0], 'OPS-42'))).toContain('See the linked incident OPS-42 for impact and recovery.');
+    expect(text(descriptionWithIncidentKey(linked[1], 'OPS-42'))).toContain('during the SEPA Instant Payments incident (OPS-42).');
+  });
+
+  it('no update when the key is already NBOPS-1 or the text has no key', () => {
+    expect(descriptionWithIncidentKey(linked[0], 'NBOPS-1')).toBeNull();
+    expect(descriptionWithIncidentKey({ summary: 's', description: 'no key here' }, 'OPS-42')).toBeNull();
   });
 });

@@ -53,6 +53,11 @@ import {
   demoPages,
   demoLinkedIssues,
   createdElementNumbers,
+  DEMO_PRIORITY_NAME,
+  demoIncidentFields,
+  descriptionWithIncidentKey,
+  findPriorityId,
+  isPriorityFieldError,
   doneTransition,
   demoComments,
   demoIssueUpdates,
@@ -814,13 +819,24 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
     const linkedType = pickIssueType(types, LINKED_TYPE_PREFERENCE);
     if (!mainType || !linkedType) return { ok: false, error: `No usable issue type in project ${projectKey}` };
 
+    // Priority Highest for the incident (GET /rest/api/3/priority, read:jira-work).
+    const priorities = await fetchJson<Array<{ id?: string; name?: string }>>('Jira GET priorities', () =>
+      api.asUser().requestJira(route`/rest/api/3/priority`, jsonHeaders),
+    );
+    const priorityId = priorities.ok ? findPriorityId(priorities.value, DEMO_PRIORITY_NAME) : null;
+    if (!priorityId) {
+      warnings.push(
+        `Priority ${DEMO_PRIORITY_NAME} not set on the demo incident: ${priorities.ok ? 'no priority with that name' : priorities.error}`,
+      );
+    }
+
     // Incident + 3 related issues in one call; all times relative to now.
     const t = demoTimeline(new Date());
     const linkedTexts = demoLinkedIssues(t);
     const bulk = await api.asUser().requestJira(route`/rest/api/3/issue/bulk`, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(demoIssueUpdates(projectKey, mainType.id, linkedType.id, t)),
+      body: JSON.stringify(demoIssueUpdates(projectKey, mainType.id, linkedType.id, t, priorityId)),
     });
     const created = (await bulk.json().catch(() => ({}))) as {
       issues?: Array<{ key: string }>;
@@ -829,16 +845,40 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
     const errorText = (e: NonNullable<typeof created.errors>[number]) =>
       [...(e.elementErrors?.errorMessages ?? []), ...Object.entries(e.elementErrors?.errors ?? {}).map(([k, v]) => `${k}: ${v}`)].join('; ');
     const mainError = created.errors?.find((e) => e.failedElementNumber === 0);
-    if (!bulk.ok && !created.issues?.length) {
+    const retryWithoutPriority = !!priorityId && isPriorityFieldError(mainError);
+    if (!bulk.ok && !created.issues?.length && !retryWithoutPriority) {
       return { ok: false, error: `Jira bulk create: HTTP ${bulk.status} ${created.errors?.map(errorText).join(' | ') ?? ''}`.trim() };
     }
-    if (mainError) return { ok: false, error: `Could not create the demo incident: ${errorText(mainError)}` };
-    created.errors?.forEach((e) => warnings.push(`Related issue ${e.failedElementNumber} not created: ${errorText(e)}`));
+    if (mainError && !retryWithoutPriority) return { ok: false, error: `Could not create the demo incident: ${errorText(mainError)}` };
+    created.errors
+      ?.filter((e) => e.failedElementNumber !== 0)
+      .forEach((e) => warnings.push(`Related issue ${e.failedElementNumber} not created: ${errorText(e)}`));
     // Successful issues come back in request order; the incident was element 0.
     const elements = createdElementNumbers(1 + linkedTexts.length, created.errors?.map((e) => e.failedElementNumber) ?? []);
-    const [incident, ...related] = created.issues ?? [];
-    if (!incident) return { ok: false, error: 'Jira did not return the created incident' };
-    const newKey = incident.key;
+    const createdKeys = (created.issues ?? []).map((i) => i.key);
+    let newKey: string;
+    let related: Array<{ key: string; element: number }>;
+    if (retryWithoutPriority) {
+      // The priority field is not on the create screen: create the incident alone without it
+      // (POST /rest/api/3/issue, write:jira-work). Retrying the bulk would duplicate the related issues.
+      warnings.push(`Priority ${DEMO_PRIORITY_NAME} not set on the demo incident: ${errorText(mainError!)}`);
+      const single = await fetchJson<{ key?: string }>('Jira create demo incident', () =>
+        api.asUser().requestJira(route`/rest/api/3/issue`, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: demoIncidentFields(projectKey, mainType.id, t) }),
+        }),
+      );
+      if (!single.ok || !single.value.key) {
+        return { ok: false, error: `Could not create the demo incident: ${single.ok ? 'no key returned' : single.error}` };
+      }
+      newKey = single.value.key;
+      related = createdKeys.map((key, i) => ({ key, element: elements[i] }));
+    } else {
+      if (!createdKeys[0]) return { ok: false, error: 'Jira did not return the created incident' };
+      newKey = createdKeys[0];
+      related = createdKeys.slice(1).map((key, i) => ({ key, element: elements[i + 1] }));
+    }
     const record: DemoRecord = { issueKey: newKey, createdAt: new Date().toISOString(), createdBy: accountId };
     await kvs.set(demoKey(projectKey), record);
 
@@ -859,9 +899,26 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
       const c = await addIssueComment(newKey, text);
       if (!c.ok) warnings.push(c.error);
     }
+    // The related issues' texts name NBOPS-1: point them at the incident just created
+    // (PUT /rest/api/3/issue/{key}, write:jira-work).
+    const relinked = await Promise.all(
+      related.map(async (r) => {
+        const description = descriptionWithIncidentKey(linkedTexts[r.element - 1], newKey);
+        if (!description) return null;
+        const res = await api.asUser().requestJira(route`/rest/api/3/issue/${r.key}`, {
+          method: 'PUT',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: { description } }),
+        });
+        return res.ok ? null : `${r.key} description still names NBOPS-1: HTTP ${res.status}`;
+      }),
+    );
+    relinked.forEach((w) => {
+      if (w) warnings.push(w);
+    });
     // PAY-1 and PAY-2 are done; PAY-3 stays in its initial status.
     const moved = await Promise.all(
-      related.map((r, i) => (linkedTexts[elements[i + 1] - 1]?.done ? transitionToDone(r.key) : Promise.resolve(null))),
+      related.map((r) => (linkedTexts[r.element - 1]?.done ? transitionToDone(r.key) : Promise.resolve(null))),
     );
     moved.forEach((w) => {
       if (w) warnings.push(w);

@@ -331,14 +331,58 @@ export function adfDoc(text: string): unknown {
   };
 }
 
+/** Fields of the main incident; priority (NBOPS-1 is Highest) only when its id is known. */
+export function demoIncidentFields(projectKey: string, mainTypeId: string, t: DemoTimeline, priorityId?: string | null) {
+  const text = demoIncident(t);
+  return {
+    project: { key: projectKey },
+    issuetype: { id: mainTypeId },
+    summary: text.summary,
+    description: adfDoc(text.description),
+    ...(priorityId ? { priority: { id: priorityId } } : {}),
+  };
+}
+
 /** Body of POST /rest/api/3/issue/bulk: the main incident first, then the linked issues (PAY-1, PAY-2, PAY-3). */
-export function demoIssueUpdates(projectKey: string, mainTypeId: string, linkedTypeId: string, t: DemoTimeline) {
-  const issue = (typeId: string, text: DemoIssueText) => ({
-    fields: { project: { key: projectKey }, issuetype: { id: typeId }, summary: text.summary, description: adfDoc(text.description) },
+export function demoIssueUpdates(
+  projectKey: string,
+  mainTypeId: string,
+  linkedTypeId: string,
+  t: DemoTimeline,
+  priorityId?: string | null,
+) {
+  const issue = (text: DemoIssueText) => ({
+    fields: { project: { key: projectKey }, issuetype: { id: linkedTypeId }, summary: text.summary, description: adfDoc(text.description) },
   });
   return {
-    issueUpdates: [issue(mainTypeId, demoIncident(t)), ...demoLinkedIssues(t).map((l) => issue(linkedTypeId, l))],
+    issueUpdates: [{ fields: demoIncidentFields(projectKey, mainTypeId, t, priorityId) }, ...demoLinkedIssues(t).map(issue)],
   };
+}
+
+/** Priority of the demo incident (as NBOPS-1). */
+export const DEMO_PRIORITY_NAME = 'Highest';
+
+/** Id of the priority with that name (case-insensitive) from GET /rest/api/3/priority, if any. */
+export function findPriorityId(priorities: Array<{ id?: string; name?: string }>, name: string): string | null {
+  const match = priorities.find((pr) => pr.id && pr.name?.trim().toLowerCase() === name.toLowerCase());
+  return match?.id ?? null;
+}
+
+/** Whether a bulk-create element error is about the priority field (e.g. not on the create screen). */
+export function isPriorityFieldError(e: { elementErrors?: { errors?: Record<string, string> } } | undefined): boolean {
+  return !!e?.elementErrors?.errors && Object.prototype.hasOwnProperty.call(e.elementErrors.errors, 'priority');
+}
+
+/** The key the related issues' texts use for the incident in the original dataset. */
+export const ORIGINAL_INCIDENT_KEY = 'NBOPS-1';
+
+/**
+ * A related issue's description with the original incident key replaced by the
+ * key of the incident just created, or null when nothing would change.
+ */
+export function descriptionWithIncidentKey(issue: DemoIssueText, incidentKey: string): unknown | null {
+  if (incidentKey === ORIGINAL_INCIDENT_KEY || !issue.description.includes(ORIGINAL_INCIDENT_KEY)) return null;
+  return adfDoc(issue.description.split(ORIGINAL_INCIDENT_KEY).join(incidentKey));
 }
 
 /**
