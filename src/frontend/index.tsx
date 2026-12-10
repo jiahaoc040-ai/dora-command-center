@@ -266,9 +266,12 @@ const RegulatoryCaseSection = ({
       {state === 'classified' && regulatoryCase?.classification ? (
         <Stack space="space.100">
           <Text>
-            Case {regulatoryCase.entityIncidentCode}: aware at {fmt(regulatoryCase.awarenessAt)}, classified as
-            major at {fmt(regulatoryCase.classifiedMajorAt)} by {name(regulatoryCase.classification.decidedBy)}{' '}
-            (recorded {fmt(regulatoryCase.classification.decidedAt)}).
+            Case {regulatoryCase.entityIncidentCode}. Aware at {fmt(regulatoryCase.awarenessAt)}.
+          </Text>
+          <Text>
+            Classified as major at {fmt(regulatoryCase.classifiedMajorAt)} by{' '}
+            <Strong>{name(regulatoryCase.classification.decidedBy)}</Strong> (recorded{' '}
+            {fmt(regulatoryCase.classification.decidedAt)}).
           </Text>
           <Text>
             Criteria: {regulatoryCase.classification.criteria.map(criterionLabel).join('; ')}
@@ -432,8 +435,16 @@ const FIELD_STATUS_APPEARANCE: Record<FieldStatus, 'success' | 'moved' | 'defaul
   unknown: 'default',
 };
 
-const fieldValueText = (key: string, value: ReportField<unknown>['value']): string => {
+/** Report fields stored as ISO timestamps; shown formatted, stored unchanged. */
+const TIME_FIELDS: ReadonlySet<string> = new Set(['detectedAt', 'classifiedMajorAt']);
+
+const fieldValueText = (
+  key: string,
+  value: ReportField<unknown>['value'],
+  fmt: (t: string) => string,
+): string => {
   if (value === null || value === undefined) return '—';
+  if (TIME_FIELDS.has(key) && typeof value === 'string') return fmt(value);
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (Array.isArray(value)) {
     const items = key === 'classificationCriteria' ? value.map((v) => criterionLabel(v as MajorCriterionId)) : value;
@@ -466,7 +477,9 @@ const REPORT_STATUS_APPEARANCE: Record<ReportVersion['status'], 'inprogress' | '
 };
 
 /** Annex I fields with status, cited evidence and inference notes, then missing information. */
-const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evidence[] }) => (
+const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evidence[] }) => {
+  const fmt = useFmt();
+  return (
   <Stack space="space.150">
     {REPORT_FIELDS.map(({ key, label, annex }) => {
       const field = report.body[key] as ReportField<unknown>;
@@ -479,7 +492,7 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
             <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
             {field.evidenceIds.length > 0 ? <EvidenceRefs ids={field.evidenceIds} evidence={evidence} /> : null}
           </Inline>
-          <Text>{fieldValueText(key, field.value)}</Text>
+          <Text>{fieldValueText(key, field.value, fmt)}</Text>
           {field.status === 'inferred' && field.note ? <Text>Inference: {field.note}</Text> : null}
         </Stack>
       );
@@ -496,7 +509,8 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
       </SectionMessage>
     ) : null}
   </Stack>
-);
+  );
+};
 
 /**
  * Certificate of an approved version, with Verify integrity: the resolver

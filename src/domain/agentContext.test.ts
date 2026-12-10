@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCaseContext, resolveIssueKey } from './agentContext';
+import { buildCaseContext, callerAccountId, resolveIssueKey } from './agentContext';
 import type { EvidenceRecord } from './evidence';
 import { classifyAsMajor, openCase } from './regulatoryCase';
 
@@ -91,3 +91,13 @@ describe('buildCaseContext', () => {
     expect(r.latestReportVersionId).toBe('v2');
   });
 });
+
+describe('callerAccountId', () => {
+  it('reads context.principal.accountId only', () => {
+    expect(callerAccountId({ installContext: 'ari', principal: { accountId: 'acc-1' } })).toBe('acc-1');
+    expect(callerAccountId({ accountId: 'acc-1' })).toBeNull();
+    expect(callerAccountId({ principal: { accountId: '  ' } })).toBeNull();
+    expect(callerAccountId(undefined)).toBeNull();
+  });
+});
+

@@ -32,8 +32,20 @@ export function resolveIssueKey(payload: unknown): { issueKey: string; source: I
   return null;
 }
 
+/**
+ * The invoking user of a Forge function, per the Function arguments reference:
+ * handlers are called as (payload, context) and context.principal.accountId is
+ * the user who interacted with the module. Nothing in the payload (LLM inputs
+ * or payload.context) is used for identity.
+ */
+export function callerAccountId(context: unknown): string | null {
+  const id = (context as { principal?: { accountId?: unknown } } | null | undefined)?.principal?.accountId;
+  return typeof id === 'string' && id.trim() !== '' ? id : null;
+}
+
 export type ActionErrorCode =
   | 'NO_ISSUE'
+  | 'USER_UNKNOWN'
   | 'FORBIDDEN'
   | 'CASE_NOT_OPEN'
   | 'CASE_NOT_CLASSIFIED'

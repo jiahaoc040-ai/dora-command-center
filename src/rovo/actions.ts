@@ -13,13 +13,14 @@
  * action inputs come from the model and must not be trusted for authorization.
  */
 import api, { authorize, route } from '@forge/api';
-import { actionError, buildCaseContext, resolveIssueKey, type ActionError } from '../domain/agentContext';
+import { actionError, buildCaseContext, callerAccountId, resolveIssueKey, type ActionError } from '../domain/agentContext';
 import { statusCounts, validateReportDraft } from '../domain/report';
 import { panelState } from '../domain/regulatoryCase';
 import { getEvidence, getRegulatoryCase, saveReportVersion } from '../storage';
 
+/** Forge function context (Function arguments reference): the caller is principal.accountId. */
 interface ActionContext {
-  accountId?: string;
+  principal?: { accountId?: string };
 }
 
 /** BROWSE_PROJECTS on the issue for the invoking user (Authorize API, via the Jira bulk permissions API). */
@@ -33,9 +34,10 @@ async function userCanBrowse(issueKey: string): Promise<boolean> {
   return result.some((r) => r.permission === 'BROWSE_PROJECTS' && (r.issues ?? []).map(String).includes(String(id)));
 }
 
-async function issueFor(payload: unknown): Promise<{ issueKey: string } | ActionError> {
+async function issueFor(action: string, payload: unknown): Promise<{ issueKey: string } | ActionError> {
   const resolved = resolveIssueKey(payload);
   if (!resolved) {
+    console.log(`${action}: NO_ISSUE (no issue key in payload.context.jira or input)`);
     return actionError('NO_ISSUE', 'No Jira issue in context. Open Rovo from the incident issue, or give its issue key.');
   }
   if (resolved.source === 'input') {
@@ -43,9 +45,10 @@ async function issueFor(payload: unknown): Promise<{ issueKey: string } | Action
     try {
       allowed = await userCanBrowse(resolved.issueKey);
     } catch (e) {
-      console.error('permission check failed', e);
+      console.error(`${action}: BROWSE_PROJECTS check threw for ${resolved.issueKey}`, e);
     }
     if (!allowed) {
+      console.log(`${action}: FORBIDDEN (BROWSE_PROJECTS check failed for input issueKey ${resolved.issueKey})`);
       return actionError('FORBIDDEN', `You do not have access to ${resolved.issueKey}, or it does not exist.`);
     }
   }
@@ -54,7 +57,7 @@ async function issueFor(payload: unknown): Promise<{ issueKey: string } | Action
 
 export async function getCaseContext(payload: unknown, _context?: ActionContext) {
   try {
-    const target = await issueFor(payload);
+    const target = await issueFor('get-case-context', payload);
     if ('ok' in target) return target;
     const [c, ev] = await Promise.all([getRegulatoryCase(target.issueKey), getEvidence(target.issueKey)]);
     if (!c.ok) return actionError('STORAGE_ERROR', c.error);
@@ -68,14 +71,16 @@ export async function getCaseContext(payload: unknown, _context?: ActionContext)
 
 export async function saveReportDraft(payload: unknown, context?: ActionContext) {
   try {
-    const target = await issueFor(payload);
+    // requestedBy comes from the function context only (context.principal.accountId);
+    // the four-eyes rule depends on it, so an unknown caller fails closed.
+    const requestedBy = callerAccountId(context);
+    if (!requestedBy) {
+      console.log('save-report-draft: USER_UNKNOWN (no context.principal.accountId)');
+      return actionError('USER_UNKNOWN', 'The user calling this action could not be identified, so the draft was not saved.');
+    }
+    const target = await issueFor('save-report-draft', payload);
     if ('ok' in target) return target;
     const { issueKey } = target;
-    // requestedBy comes from the invocation context only; the four-eyes rule depends on it.
-    const requestedBy = context?.accountId;
-    if (!requestedBy) {
-      return actionError('FORBIDDEN', 'The user calling this action could not be identified, so the draft was not saved.');
-    }
 
     const c = await getRegulatoryCase(issueKey);
     if (!c.ok) return actionError('STORAGE_ERROR', c.error);

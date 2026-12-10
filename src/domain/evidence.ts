@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import { adfToText } from './adf';
 import { parseJiraDateTime } from './jiraDate';
+import { DEFAULT_TIME_ZONE, formatDualTime } from './time';
 import { isPinnedTitle, isTemplateTitle } from './keywords';
 import type { Section } from '../shared/types';
 
@@ -232,17 +233,20 @@ export function pageBodyText(page: ConfluencePageResponse): string | null {
   }
 }
 
-/** "MM/DD HH:mm UTC" from a Jira datetime; the raw string if it cannot be parsed. */
-export function shortUtc(jiraDateTime: string | undefined): string {
+/** "2026-12-10 07:28 UTC (08:28 CET)" from a Jira datetime; the raw string if it cannot be parsed. */
+export function commentTime(jiraDateTime: string | undefined, timeZone: string = DEFAULT_TIME_ZONE): string {
   const d = parseJiraDateTime(jiraDateTime);
-  if (!d) return jiraDateTime ?? '';
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+  return d ? formatDualTime(d, timeZone) : (jiraDateTime ?? '');
 }
 
-/** `{author} · {MM/DD HH:mm UTC} — "{first 60 chars}…"` */
-export function commentTitle(author: string, created: string | undefined, text: string): string {
-  const head = `${author} · ${shortUtc(created)}`;
+/** `{author} · {2026-12-10 07:28 UTC (08:28 CET)} — "{first 60 chars}…"` */
+export function commentTitle(
+  author: string,
+  created: string | undefined,
+  text: string,
+  timeZone: string = DEFAULT_TIME_ZONE,
+): string {
+  const head = `${author} · ${commentTime(created, timeZone)}`;
   const flat = text.replace(/\s+/g, ' ').trim();
   if (!flat) return head;
   const chars = Array.from(flat);
@@ -290,6 +294,8 @@ export function buildEvidence(
   raw: RawEvidenceSources,
   capturedAt: string,
   incidentKey: string,
+  /** Entity time zone for comment titles (ENTITY_TIMEZONE). */
+  timeZone: string = DEFAULT_TIME_ZONE,
 ): { items: Evidence[]; warnings: EvidenceWarning[] } {
   const drafts: Draft[] = [];
   const warnings: EvidenceWarning[] = [];
@@ -318,7 +324,7 @@ export function buildEvidence(
         source: 'jira-comment',
         ref: c.id,
         url: commentPath(incidentKey, c.id),
-        title: commentTitle(c.author?.displayName ?? 'Unknown', c.created, text),
+        title: commentTitle(c.author?.displayName ?? 'Unknown', c.created, text, timeZone),
         excerpt: truncateChars(text),
       });
     }

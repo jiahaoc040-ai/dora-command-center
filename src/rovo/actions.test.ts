@@ -79,6 +79,12 @@ const evidence = {
   warnings: [],
 };
 
+/** The second handler argument as Forge passes it (Function arguments reference). */
+const fnContext = (accountId: string) => ({
+  installContext: 'ari:cloud:jira::site/7607d59e-650b-4c16-adcf-c19d17c915ac',
+  principal: { accountId },
+});
+
 const inContext = (extra: Record<string, unknown> = {}) => ({
   ...extra,
   context: { jira: { issueKey: 'NBOPS-1', url: 'https://novabank.atlassian.net/browse/NBOPS-1' } },
@@ -133,7 +139,7 @@ describe('get-case-context', () => {
 
 describe('save-report-draft', () => {
   it('validates, stores report:{key}:v1 and appends it to the case', async () => {
-    const r = (await saveReportDraft(inContext({ reportJson: example }), { accountId: 'acc-9' })) as Record<string, unknown>;
+    const r = (await saveReportDraft(inContext({ reportJson: example }), fnContext('acc-9'))) as Record<string, unknown>;
     expect(r).toMatchObject({ ok: true, issueKey: 'NBOPS-1', versionId: 'v1', counts: { verified: 6, inferred: 1, unknown: 3 } });
     const stored = store.get('report:NBOPS-1:v1') as {
       draftedBy: string;
@@ -151,32 +157,64 @@ describe('save-report-draft', () => {
   it('SCHEMA_INVALID with errors, nothing stored', async () => {
     const bad = JSON.parse(example);
     bad.description.evidenceIds = ['E42'];
-    const r = await saveReportDraft(inContext({ reportJson: JSON.stringify(bad) }), { accountId: 'acc-9' });
+    const r = await saveReportDraft(inContext({ reportJson: JSON.stringify(bad) }), fnContext('acc-9'));
     expect(r).toMatchObject({ ok: false, errorCode: 'SCHEMA_INVALID' });
     expect((r as { errors: string[] }).errors[0]).toMatch(/E42/);
     expect(store.has('report:NBOPS-1:v1')).toBe(false);
   });
 
   it('SCHEMA_INVALID when reportJson is missing', async () => {
-    expect(await saveReportDraft(inContext(), { accountId: 'acc-9' })).toMatchObject({ ok: false, errorCode: 'SCHEMA_INVALID' });
+    expect(await saveReportDraft(inContext(), fnContext('acc-9'))).toMatchObject({ ok: false, errorCode: 'SCHEMA_INVALID' });
   });
 
   it('refuses before classification', async () => {
     store.set('case:NBOPS-1', { ...classifiedCase, classification: undefined, classifiedMajorAt: undefined });
-    expect(await saveReportDraft(inContext({ reportJson: example }), { accountId: 'acc-9' })).toMatchObject({
+    expect(await saveReportDraft(inContext({ reportJson: example }), fnContext('acc-9'))).toMatchObject({
       ok: false,
       errorCode: 'CASE_NOT_CLASSIFIED',
     });
   });
 
   it('requestedBy comes from the context, never from the input', async () => {
-    const r = await saveReportDraft(inContext({ reportJson: example, requestedBy: 'acc-forged' }), { accountId: 'acc-9' });
+    const r = await saveReportDraft(inContext({ reportJson: example, requestedBy: 'acc-forged' }), fnContext('acc-9'));
     expect(r.ok).toBe(true);
     expect((store.get('report:NBOPS-1:v1') as { requestedBy: string }).requestedBy).toBe('acc-9');
   });
 
-  it('refuses when the calling user is unknown (four-eyes needs requestedBy)', async () => {
-    expect(await saveReportDraft(inContext({ reportJson: example }), {})).toMatchObject({ ok: false, errorCode: 'FORBIDDEN' });
+  it('USER_UNKNOWN without context.principal.accountId, and logs which check failed', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const payload = inContext({ reportJson: example });
+    // Neither a missing context, a context without principal, nor an accountId anywhere else counts.
+    for (const ctx of [undefined, {}, { accountId: 'acc-9' }, { principal: {} }, { principal: { accountId: '' } }]) {
+      expect(await saveReportDraft(payload, ctx as never)).toMatchObject({ ok: false, errorCode: 'USER_UNKNOWN' });
+    }
+    expect(
+      await saveReportDraft({ ...payload, context: { ...payload.context, accountId: 'acc-9' } }, {} as never),
+    ).toMatchObject({ errorCode: 'USER_UNKNOWN' });
+    expect(log).toHaveBeenCalledWith('save-report-draft: USER_UNKNOWN (no context.principal.accountId)');
     expect(store.has('report:NBOPS-1:v1')).toBe(false);
+    log.mockRestore();
+  });
+
+  it('FORBIDDEN only for a permission failure on an input issueKey', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const r = await saveReportDraft({ issueKey: 'SECRET-1', reportJson: example }, fnContext('acc-9'));
+    expect(r).toMatchObject({ ok: false, errorCode: 'FORBIDDEN' });
+    expect(log).toHaveBeenCalledWith(
+      'save-report-draft: FORBIDDEN (BROWSE_PROJECTS check failed for input issueKey SECRET-1)',
+    );
+    log.mockRestore();
+  });
+
+  it('works with the documented Jira issue payload (numeric issueKey, issue from the URL)', async () => {
+    const payload = {
+      reportJson: example,
+      context: {
+        cloudId: '7607d59e-650b-4c16-adcf-c19d17c915ac',
+        moduleKey: 'save-report-draft',
+        jira: { url: 'https://novabank.atlassian.net/browse/NBOPS-1', resourceType: 'issue', issueKey: 1, issueId: 10001, projectKey: 'NBOPS' },
+      },
+    };
+    expect(await saveReportDraft(payload, fnContext('acc-9'))).toMatchObject({ ok: true, versionId: 'v1' });
   });
 });

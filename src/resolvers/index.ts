@@ -489,6 +489,7 @@ resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> 
       { issue, comments, linkedIssues, linkedIssuesTotal: targets.length, confluence, spaceHomepageId, pageBodies },
       collectedAt,
       issueKey,
+      entityTimeZone(),
     );
 
     // Do not replace an earlier good snapshot with an empty one.

@@ -17,7 +17,7 @@ import {
   recordSizeBytes,
   repairStoredUrls,
   selectRelevantPages,
-  shortUtc,
+  commentTime,
   truncateChars,
   fitToBudget,
   pageBodyText,
@@ -164,12 +164,12 @@ describe('buildEvidence: transformation', () => {
     expect(e1.excerpt).toBe('SEPA card authorisations time out.\nStarted 08:12 UTC.');
   });
 
-  it('comment title: author · MM/DD HH:mm UTC — "first 60 chars…"', () => {
+  it('comment title: author · UTC (local) time — "first 60 chars…"', () => {
     const { items } = build(allOk());
-    expect(items[1].title).toBe('Jonas Weber · 12/12 08:15 UTC — "Paging the payments on-call."');
+    expect(items[1].title).toBe('Jonas Weber · 2026-12-12 08:15 UTC (09:15 CET) — "Paging the payments on-call."');
     // +0100 is converted to UTC; long text is cut at 60 characters with an ellipsis.
     expect(items[2].title).toBe(
-      'Lena Vogel · 12/12 08:40 UTC — "Failover to the secondary DB completed at 08:39; card author…"',
+      'Lena Vogel · 2026-12-12 08:40 UTC (09:40 CET) — "Failover to the secondary DB completed at 08:39; card author…"',
     );
     expect(items[2].excerpt).toBe(LONG_COMMENT); // excerpt keeps the full text (up to 500)
   });
@@ -212,20 +212,21 @@ describe('buildEvidence: transformation', () => {
 });
 
 describe('comment titles', () => {
-  it('shortUtc formats Jira datetimes in UTC and passes unparseable values through', () => {
-    expect(shortUtc('2026-01-05T23:30:00.000-0200')).toBe('01/06 01:30 UTC');
-    expect(shortUtc('yesterday')).toBe('yesterday');
+  it('commentTime uses the full UTC (local) format and passes unparseable values through', () => {
+    expect(commentTime('2026-01-05T23:30:00.000-0200')).toBe('2026-01-06 01:30 UTC (02:30 CET)');
+    expect(commentTime('2026-12-10T07:28:00.000+0000', 'Europe/Berlin')).toBe('2026-12-10 07:28 UTC (08:28 CET)');
+    expect(commentTime('yesterday')).toBe('yesterday');
   });
 
   it('no ellipsis at exactly 60 characters; empty comment has no quote', () => {
     const sixty = 'x'.repeat(60);
-    expect(commentTitle('A', '2026-12-12T08:15:00Z', sixty)).toBe(`A · 12/12 08:15 UTC — "${sixty}"`);
-    expect(commentTitle('A', '2026-12-12T08:15:00Z', '   ')).toBe('A · 12/12 08:15 UTC');
+    expect(commentTitle('A', '2026-12-12T08:15:00Z', sixty)).toBe(`A · 2026-12-12 08:15 UTC (09:15 CET) — "${sixty}"`);
+    expect(commentTitle('A', '2026-12-12T08:15:00Z', '   ')).toBe('A · 2026-12-12 08:15 UTC (09:15 CET)');
   });
 
   it('flattens newlines and counts CJK as one character each', () => {
     const t = commentTitle('A', '2026-12-12T08:15:00Z', `第一行\n${'字'.repeat(70)}`);
-    expect(t).toBe(`A · 12/12 08:15 UTC — "第一行 ${'字'.repeat(56)}…"`);
+    expect(t).toBe(`A · 2026-12-12 08:15 UTC (09:15 CET) — "第一行 ${'字'.repeat(56)}…"`);
   });
 });
 
