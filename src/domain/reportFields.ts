@@ -57,6 +57,8 @@ export interface ReportVersion {
   hash?: string;
   /** Hash of the case's previous approved version; null for the first. Set on approval. */
   prevHash: string | null;
+  /** Reason for late submission, required when approved after the initial deadline; part of the hash. */
+  lateSubmissionReason?: string;
   /** Per-part hashes at approval, to name the parts that changed when verification fails. */
   fieldHashes?: Record<string, string>;
   /** Set by Request changes. */

@@ -64,14 +64,17 @@ const call = async <T>(name: string, accountId: string, payload?: unknown) =>
 type Version = { versionId: string; status: string; hash?: string; prevHash: string | null; approvedBy?: string; body: Record<string, { value: unknown }> };
 type Res = { ok: boolean; error?: string; value?: Version; warning?: string; people?: Record<string, string> };
 
-const classifiedCase = {
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+/** Classified 30 minutes ago: the initial deadline (classification + 4h) is still ahead. */
+const caseAt = (awarenessMinAgo: number, classifiedMinAgo: number) => ({
   issueKey: 'NBOPS-1',
   entityIncidentCode: 'NB-NBOPS-1',
   entity: { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' },
-  awarenessAt: '2026-12-10T09:12:00.000Z',
-  classifiedMajorAt: '2026-12-10T09:40:00.000Z',
-  classification: { criteria: ['critical-services'], decidedBy: 'acc-drafter', decidedAt: '2026-12-10T09:41:00.000Z', rationale: 'r' },
-};
+  awarenessAt: minutesAgo(awarenessMinAgo),
+  classifiedMajorAt: minutesAgo(classifiedMinAgo),
+  classification: { criteria: ['critical-services'], decidedBy: 'acc-drafter', decidedAt: minutesAgo(classifiedMinAgo), rationale: 'r' },
+});
+const classifiedCase = caseAt(60, 30);
 const evidence = {
   collectedAt: '2026-12-10T09:50:00.000Z',
   collectedBy: 'acc-drafter',
@@ -180,21 +183,72 @@ describe('review flow', () => {
   });
 });
 
+describe('late submission', () => {
+  beforeEach(() => {
+    // Classified 5 hours ago: the initial deadline passed an hour ago.
+    store.set('case:NBOPS-1', caseAt(320, 300));
+  });
+
+  it('approving after the initial deadline needs a reason of at least 20 characters', async () => {
+    await skeleton();
+    const none = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    expect(none.error).toMatch(/reason for late submission of at least 20 characters/);
+    const short = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5, lateReason: 'too short' });
+    expect(short.ok).toBe(false);
+  });
+
+  it('stores the reason, includes it in the hash, and verifies', async () => {
+    await skeleton();
+    const reason = 'Classification data from the vendor arrived after the deadline.';
+    const r = await call<Res & { value: { lateSubmissionReason?: string } }>('approveReport', 'acc-approver', {
+      versionId: 'v1',
+      acknowledgedUnknown: 5,
+      lateReason: `  ${reason} `,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.value!.lateSubmissionReason).toBe(reason);
+
+    const v = await call<{ ok: boolean; value: { verified: boolean; mismatchedFields: string[] } }>('verifyReport', 'acc-x', { versionId: 'v1' });
+    expect(v.value.verified).toBe(true);
+    const stored = store.get('report:NBOPS-1:v1') as { lateSubmissionReason: string };
+    stored.lateSubmissionReason = 'changed afterwards';
+    const t = await call<{ ok: boolean; value: { verified: boolean; mismatchedFields: string[] } }>('verifyReport', 'acc-x', { versionId: 'v1' });
+    expect(t.value).toMatchObject({ verified: false, mismatchedFields: ['lateSubmissionReason'] });
+  });
+
+  it('a correction approved after an on-time submission is not a late submission', async () => {
+    await skeleton();
+    await call<Res>('approveReport', 'acc-approver', {
+      versionId: 'v1',
+      acknowledgedUnknown: 5,
+      lateReason: 'Vendor data arrived after the deadline.',
+    });
+    await skeleton();
+    const r = await call<Res & { value: { lateSubmissionReason?: string } }>('approveReport', 'acc-approver', {
+      versionId: 'v2',
+      acknowledgedUnknown: 5,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.value!.lateSubmissionReason).toBeUndefined();
+  });
+});
+
 describe('classifyAsMajor with classifiedMajorAt', () => {
   it('rejects a time before awareness, stores a valid one', async () => {
     store.set('case:NBOPS-1', { ...classifiedCase, classification: undefined, classifiedMajorAt: undefined });
     const before = await call<Res>('classifyAsMajor', 'acc-drafter', {
       criteria: ['critical-services'],
       rationale: 'r',
-      classifiedMajorAt: '2026-12-10T09:00:00.000Z',
+      classifiedMajorAt: minutesAgo(90),
     });
     expect(before.error).toMatch(/before the awareness time/);
+    const at = new Date(Date.parse(classifiedCase.awarenessAt) + 10 * 60_000).toISOString();
     const ok = await call<{ ok: boolean; value: { classifiedMajorAt: string }; people: Record<string, string> }>(
       'classifyAsMajor',
       'acc-drafter',
-      { criteria: ['critical-services'], rationale: 'r', classifiedMajorAt: '2026-12-10T09:40:00.000Z' },
+      { criteria: ['critical-services'], rationale: 'r', classifiedMajorAt: at },
     );
-    expect(ok.value.classifiedMajorAt).toBe('2026-12-10T09:40:00.000Z');
+    expect(ok.value.classifiedMajorAt).toBe(at);
     expect(ok.people).toEqual({ 'acc-drafter': 'Dana Drafter' });
   });
 });

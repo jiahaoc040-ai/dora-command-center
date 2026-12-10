@@ -54,6 +54,8 @@ export interface RegulatoryCase {
   /** ISO 8601 UTC; when the incident was classified as major (entered by the decider, defaults to decidedAt). */
   classifiedMajorAt?: string;
   classification?: Classification;
+  /** Confluence space for runbooks and evidence on this case (demo scenario); else RUNBOOK_SPACE_KEY. */
+  runbookSpaceKey?: string;
   /** Report versions in creation order (report:{issueKey}:{versionId}). */
   reportVersionIds?: string[];
 }

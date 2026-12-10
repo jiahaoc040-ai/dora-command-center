@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   addCalendarMonthsUtc,
   computeDeadlines,
+  deadlineState,
+  formatOverdue,
   formatRemaining,
   msRemaining,
 } from './deadlines';
@@ -181,5 +183,30 @@ describe('validation and formatting', () => {
     expect(formatRemaining(3 * 3600_000 + 5 * 60_000)).toBe('3h 05m left');
     expect(formatRemaining(26 * 3600_000)).toBe('1d 2h 00m left');
     expect(formatRemaining(-(62 * 60_000))).toBe('overdue by 1h 02m');
+  });
+});
+
+describe('deadlineState / formatOverdue', () => {
+  const deadline = new Date('2026-12-10T14:40:00Z');
+
+  it('pending before the deadline', () => {
+    expect(deadlineState(deadline, new Date('2026-12-10T12:00:00Z'))).toEqual({ kind: 'pending', remainingMs: 160 * 60_000 });
+  });
+
+  it('overdue once passed without approval', () => {
+    const s = deadlineState(deadline, new Date('2026-12-10T16:45:30Z'));
+    expect(s).toEqual({ kind: 'overdue', overdueMs: (2 * 60 + 5) * 60_000 + 30_000 });
+    expect(formatOverdue(s.kind === 'overdue' ? s.overdueMs : 0)).toBe('Overdue by 2h 05m');
+    expect(formatOverdue(27 * 3600_000)).toBe('Overdue by 1d 3h 00m');
+  });
+
+  it('approved: on time or late, never overdue', () => {
+    const now = new Date('2026-12-11T00:00:00Z');
+    expect(deadlineState(deadline, now, new Date('2026-12-10T14:00:00Z'))).toMatchObject({ kind: 'approved', late: false });
+    expect(deadlineState(deadline, now, new Date('2026-12-10T15:00:00Z'))).toMatchObject({ kind: 'approved', late: true });
+  });
+
+  it('exactly at the deadline is not overdue', () => {
+    expect(deadlineState(deadline, deadline).kind).toBe('pending');
   });
 });

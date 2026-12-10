@@ -61,3 +61,16 @@ export type ApproveResult =
 
 export type VerifyResult = Section<VerifyOutcome>;
 
+/** getDemoOptions: where the demo would be created and whether Confluence pages can be added. */
+export type DemoOptions = Section<{
+  projectKey: string;
+  /** Demo incident already created in this project. */
+  existingIssueKey: string | null;
+  confluence:
+    | { available: true; spaces: Array<{ id: string; key: string; name: string }> }
+    | { available: false; reason: string };
+}>;
+
+/** loadDemoScenario: the demo incident (existing: it was created before) and non-fatal problems. */
+export type DemoResult = Section<{ issueKey: string; existing: boolean; warnings: string[] }>;
+

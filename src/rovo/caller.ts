@@ -6,11 +6,11 @@
  *      then accountId.
  *   3. Nothing: the caller is unknown.
  * Never the payload: action inputs and payload.context can be shaped by the model.
- *
- * Diagnostic logging (key names only, no values) is kept until the demo.
+
+ * Logs one line with the source used: "caller source=…".
  */
 import api, { route } from '@forge/api';
-import { contextAccountId, keyTree, type CallerSource } from '../domain/agentContext';
+import { contextAccountId, type CallerSource } from '../domain/agentContext';
 
 export interface Caller {
   accountId: string;
@@ -30,12 +30,7 @@ async function myselfAccountId(): Promise<{ accountId: string } | { error: strin
   }
 }
 
-export async function resolveCaller(action: string, payload: unknown, context: unknown): Promise<Caller | null> {
-  console.log(
-    `${action}: context keys=[${keyTree(context)}] payload.context keys=[${keyTree(
-      (payload as { context?: unknown } | null | undefined)?.context,
-    )}]`,
-  );
+export async function resolveCaller(action: string, context: unknown): Promise<Caller | null> {
   const me = await myselfAccountId();
   if ('accountId' in me) {
     console.log(`${action}: caller source=myself`);

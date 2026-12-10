@@ -11,6 +11,7 @@ import ForgeReconciler, {
   List,
   ListItem,
   Lozenge,
+  Select,
   SectionMessage,
   Spinner,
   Stack,
@@ -22,14 +23,16 @@ import ForgeReconciler, {
   Tooltip,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { computeDeadlines, formatRemaining, msRemaining } from '../domain/deadlines';
+import { computeDeadlines, deadlineState, formatOverdue, formatRemaining } from '../domain/deadlines';
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
 import { REPORT_FIELDS, statusCounts } from '../domain/reportFields';
-import { FOUR_EYES_MESSAGE } from '../domain/approval';
+import { FOUR_EYES_MESSAGE, LATE_REASON_MIN } from '../domain/approval';
 import { DEFAULT_TIME_ZONE, formatDualIso, formatDualTime, utcFromDateAndTime } from '../domain/time';
 import type {
   CaseResult,
+  DemoOptions,
+  DemoResult,
   Evidence,
   EvidenceRecord,
   EvidenceResult,
@@ -80,21 +83,62 @@ function useNow(intervalMs = 30_000): Date {
   return now;
 }
 
-const Countdown = ({ label, deadline, now, note }: { label: string; deadline: Date; now: Date; note?: string }) => {
+/**
+ * One deadline row: countdown while pending, red "Overdue by Xh Ym" once it
+ * has passed without an approved report, "Approved" once approved.
+ */
+const DeadlineRow = ({
+  label,
+  deadline,
+  now,
+  note,
+  approvedAt,
+}: {
+  label: string;
+  deadline: Date;
+  now: Date;
+  note?: string;
+  approvedAt?: Date | null;
+}) => {
   const fmt = useFmt();
-  const ms = msRemaining(deadline, now);
-  const appearance = ms < 0 ? 'removed' : ms < 4 * 3600_000 ? 'moved' : 'success';
+  const state = deadlineState(deadline, now, approvedAt);
   return (
     <Inline space="space.100" alignBlock="center">
       <Strong>{label}</Strong>
       <Text>{fmt(deadline)}</Text>
-      <Lozenge appearance={appearance}>{formatRemaining(ms)}</Lozenge>
+      {state.kind === 'approved' ? (
+        <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Approved late' : 'Approved'}</Lozenge>
+      ) : state.kind === 'overdue' ? (
+        <Lozenge appearance="removed" isBold>
+          {formatOverdue(state.overdueMs)}
+        </Lozenge>
+      ) : (
+        <Lozenge appearance={state.remainingMs < 4 * 3600_000 ? 'moved' : 'success'}>
+          {formatRemaining(state.remainingMs)}
+        </Lozenge>
+      )}
       {note ? <Text>({note})</Text> : null}
     </Inline>
   );
 };
 
-const Deadlines = ({ regulatoryCase, now }: { regulatoryCase: RegulatoryCase; now: Date }) => {
+/** Initial deadline of a case, or null when its timestamps cannot be parsed. */
+const initialDeadlineOf = (c: RegulatoryCase): Date | null => {
+  const awarenessAt = parseJiraDateTime(c.awarenessAt);
+  const classifiedMajorAt = parseJiraDateTime(c.classifiedMajorAt);
+  return awarenessAt && classifiedMajorAt ? computeDeadlines({ awarenessAt, classifiedMajorAt }).initialDeadline : null;
+};
+
+const Deadlines = ({
+  regulatoryCase,
+  now,
+  initialApprovedAt,
+}: {
+  regulatoryCase: RegulatoryCase;
+  now: Date;
+  /** approvedAt of the approved initial notification, if any. */
+  initialApprovedAt?: string;
+}) => {
   const awarenessAt = parseJiraDateTime(regulatoryCase.awarenessAt);
   const classifiedMajorAt = parseJiraDateTime(regulatoryCase.classifiedMajorAt);
   if (!awarenessAt || !classifiedMajorAt) {
@@ -107,12 +151,125 @@ const Deadlines = ({ regulatoryCase, now }: { regulatoryCase: RegulatoryCase; no
       </SectionMessage>
     );
   }
-  const r = computeDeadlines({ awarenessAt, classifiedMajorAt });
+  const approvedAt = initialApprovedAt ? new Date(initialApprovedAt) : null;
+  const r = computeDeadlines({ awarenessAt, classifiedMajorAt, initialSubmittedAt: approvedAt ?? undefined });
   return (
     <Stack space="space.100">
-      <Countdown label="Initial" deadline={r.initialDeadline} now={now} note={r.initialBoundBy} />
-      <Countdown label="Intermediate" deadline={r.intermediateDeadline} now={now} note={r.intermediateBasis} />
-      <Countdown label="Final" deadline={r.finalDeadline} now={now} note={r.finalBasis} />
+      <DeadlineRow label="Initial" deadline={r.initialDeadline} now={now} note={r.initialBoundBy} approvedAt={approvedAt} />
+      <DeadlineRow label="Intermediate" deadline={r.intermediateDeadline} now={now} note={r.intermediateBasis} />
+      <DeadlineRow label="Final" deadline={r.finalDeadline} now={now} note={r.finalBasis} />
+    </Stack>
+  );
+};
+
+/**
+ * "Load NovaBank demo scenario": creates a demo incident with related issues,
+ * timeline comments and (optionally) Confluence pages in this project, with
+ * its case opened, classified and evidence collected.
+ */
+const DemoLoader = () => {
+  const [options, setOptions] = useState<DemoOptions | null>(null);
+  const [spaceId, setSpaceId] = useState<string>('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<DemoResult | null>(null);
+
+  const loadOptions = async () => {
+    setBusy(true);
+    try {
+      setOptions((await invoke<DemoOptions>('getDemoOptions')) as DemoOptions);
+    } catch (e) {
+      setOptions({ ok: false, error: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const create = async () => {
+    setBusy(true);
+    try {
+      setResult((await invoke<DemoResult>('loadDemoScenario', spaceId ? { spaceId } : {})) as DemoResult);
+    } catch (e) {
+      setResult({ ok: false, error: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openLink = (key: string) => (
+    <Link href={`/browse/${key}`} openNewTab={false}>
+      Open the demo incident {key} →
+    </Link>
+  );
+
+  if (result?.ok) {
+    return (
+      <SectionMessage appearance={result.value.warnings.length ? 'warning' : 'success'} title="NovaBank demo scenario">
+        <Stack space="space.100">
+          <Text>
+            {result.value.existing
+              ? 'A demo incident already exists in this project; nothing new was created.'
+              : 'Demo incident created: case opened, classified as major and evidence collected.'}
+          </Text>
+          {result.value.warnings.map((w, i) => (
+            <Text key={i}>{w}</Text>
+          ))}
+          {openLink(result.value.issueKey)}
+        </Stack>
+      </SectionMessage>
+    );
+  }
+
+  return (
+    <Stack space="space.100">
+      {!options ? (
+        <Inline space="space.100" alignBlock="center">
+          <Button isDisabled={busy} onClick={loadOptions}>
+            Load NovaBank demo scenario
+          </Button>
+          {busy ? <Spinner size="small" label="Checking project" /> : null}
+        </Inline>
+      ) : null}
+      {options && !options.ok ? <Text>Demo scenario unavailable: {options.error}</Text> : null}
+      {options?.ok && options.value.existingIssueKey ? (
+        <Stack space="space.050">
+          <Text>A NovaBank demo incident already exists in {options.value.projectKey}.</Text>
+          {openLink(options.value.existingIssueKey)}
+        </Stack>
+      ) : null}
+      {options?.ok && !options.value.existingIssueKey ? (
+        <SectionMessage appearance="information" title="NovaBank demo scenario">
+          <Stack space="space.100">
+            <Text>
+              Creates in project {options.value.projectKey}: an incident, 3 related issues and 4 timeline comments
+              (alert 105 min ago, classified major 80 min ago), then opens the case, classifies it and collects
+              evidence.
+            </Text>
+            {options.value.confluence.available ? (
+              <Stack space="space.050">
+                <Label labelFor="demo-space">Confluence space for the Runbook, Service Overview and Policy pages</Label>
+                <Select
+                  id="demo-space"
+                  placeholder="Do not create Confluence pages"
+                  isClearable
+                  options={options.value.confluence.spaces.map((sp) => ({ label: `${sp.name} (${sp.key})`, value: sp.id }))}
+                  onChange={(o: { value?: string } | null) => setSpaceId(o?.value ?? '')}
+                />
+              </Stack>
+            ) : (
+              <Text>
+                Confluence is not available to this app ({options.value.confluence.reason}); the Confluence pages
+                are skipped.
+              </Text>
+            )}
+            <Inline space="space.100" alignBlock="center">
+              <Button appearance="primary" isDisabled={busy} onClick={create}>
+                Create demo incident
+              </Button>
+              {busy ? <Spinner size="small" label="Creating the demo scenario" /> : null}
+            </Inline>
+            {result && !result.ok ? <Text>Could not load the demo scenario: {result.error}</Text> : null}
+          </Stack>
+        </SectionMessage>
+      ) : null}
     </Stack>
   );
 };
@@ -130,11 +287,13 @@ const RegulatoryCaseSection = ({
   incident,
   regulatoryCase,
   now,
+  initialApprovedAt,
   onCaseChange,
 }: {
   incident: IncidentInfo;
   regulatoryCase: RegulatoryCase | null;
   now: Date;
+  initialApprovedAt?: string;
   onCaseChange: (regulatoryCase: RegulatoryCase, people?: Record<string, string>) => void;
 }) => {
   const state = panelState(regulatoryCase);
@@ -202,6 +361,7 @@ const RegulatoryCaseSection = ({
           >
             Open regulatory case
           </Button>
+          <DemoLoader />
         </Stack>
       ) : null}
 
@@ -278,7 +438,7 @@ const RegulatoryCaseSection = ({
           </Text>
           <Text>Rationale: {regulatoryCase.classification.rationale}</Text>
           <Heading size="small">DORA deadlines</Heading>
-          <Deadlines regulatoryCase={regulatoryCase} now={now} />
+          <Deadlines regulatoryCase={regulatoryCase} now={now} initialApprovedAt={initialApprovedAt} />
         </Stack>
       ) : null}
     </Stack>
@@ -539,6 +699,11 @@ const Certificate = ({ report }: { report: ReportVersion }) => {
         <Text>
           Approved by <Strong>{name(report.approvedBy)}</Strong> at {fmt(report.approvedAt)}
         </Text>
+        {report.lateSubmissionReason ? (
+          <Text>
+            <Strong>Late submission.</Strong> Reason: {report.lateSubmissionReason}
+          </Text>
+        ) : null}
         <Text>SHA-256 (select to copy):</Text>
         <Code>{report.hash ?? 'missing'}</Code>
         <Text>Previous approved hash:</Text>
@@ -573,13 +738,18 @@ const Certificate = ({ report }: { report: ReportVersion }) => {
 /** Approve (with the unknown-field acknowledgement) or Request changes (with a reason). */
 const ReviewControls = ({
   report,
+  late,
   onReviewed,
 }: {
   report: ReportVersion;
+  /** Approving now would be a late submission (initial deadline passed, nothing approved yet). */
+  late: boolean;
   onReviewed: (version: ReportVersion, people: Record<string, string>, warning?: string) => void;
 }) => {
   const unknown = statusCounts(report.body).unknown;
   const [acknowledged, setAcknowledged] = useState(false);
+  const [lateReason, setLateReason] = useState('');
+  const lateReasonOk = !late || lateReason.trim().length >= LATE_REASON_MIN;
   const [requesting, setRequesting] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -614,6 +784,18 @@ const ReviewControls = ({
           onChange={(e) => setAcknowledged(e.target.checked === true)}
         />
       ) : null}
+      {late && !requesting ? (
+        <Stack space="space.050">
+          <Label labelFor="late-reason">Reason for late submission (required, at least {LATE_REASON_MIN} characters)</Label>
+          <TextArea
+            id="late-reason"
+            name="lateReason"
+            value={lateReason}
+            placeholder="Why is the initial notification submitted after its deadline?"
+            onChange={(e) => setLateReason(String(e.target.value ?? ''))}
+          />
+        </Stack>
+      ) : null}
       {requesting ? (
         <Stack space="space.100">
           <Label labelFor="changes-reason">Reason for requesting changes</Label>
@@ -629,8 +811,13 @@ const ReviewControls = ({
       <Inline space="space.100" alignBlock="center">
         <Button
           appearance="primary"
-          isDisabled={busy || requesting || (unknown > 0 && !acknowledged)}
-          onClick={() => run('approveReport', { acknowledgedUnknown: unknown > 0 && acknowledged ? unknown : 0 })}
+          isDisabled={busy || requesting || (unknown > 0 && !acknowledged) || !lateReasonOk}
+          onClick={() =>
+            run('approveReport', {
+              acknowledgedUnknown: unknown > 0 && acknowledged ? unknown : 0,
+              ...(late ? { lateReason } : {}),
+            })
+          }
         >
           Approve
         </Button>
@@ -668,11 +855,13 @@ const ReportSection = ({
   report,
   approvedReport,
   evidence,
+  approvalWouldBeLate,
   onReportChange,
 }: {
   report: ReportVersion | null;
   approvedReport: ReportVersion | null;
   evidence: Evidence[];
+  approvalWouldBeLate: boolean;
   onReportChange: (version: ReportVersion | null, people?: Record<string, string>) => void;
 }) => {
   const fmt = useFmt();
@@ -736,6 +925,7 @@ const ReportSection = ({
           {report.status === 'draft' ? (
             <ReviewControls
               report={report}
+              late={approvalWouldBeLate}
               onReviewed={(version, people, w) => {
                 setWarning(w ?? null);
                 onReportChange(version, people);
@@ -809,6 +999,10 @@ const App = () => {
 
   const { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone, people } = data;
   const classified = regulatoryCase.ok && panelState(regulatoryCase.value) === 'classified';
+  // Same rule as the resolver (isLateSubmission): only the first approval can be late.
+  const initialDeadline = regulatoryCase.ok && regulatoryCase.value ? initialDeadlineOf(regulatoryCase.value) : null;
+  const approvalWouldBeLate =
+    !!initialDeadline && !(approvedReport.ok && approvedReport.value) && now.getTime() > initialDeadline.getTime();
   const addPeople = (prev: PanelData, more?: Record<string, string>): PanelData =>
     more ? { ...prev, people: { ...prev.people, ...more } } : prev;
   return (
@@ -836,6 +1030,7 @@ const App = () => {
           incident={incident.value}
           regulatoryCase={regulatoryCase.value}
           now={now}
+          initialApprovedAt={approvedReport.ok ? approvedReport.value?.approvedAt : undefined}
           onCaseChange={(updated, more) =>
             setData((prev) => (prev ? addPeople({ ...prev, regulatoryCase: { ok: true, value: updated } }, more) : prev))
           }
@@ -868,6 +1063,7 @@ const App = () => {
                   report={report.value}
                   approvedReport={approvedReport.ok ? approvedReport.value : null}
                   evidence={evidence.value.items}
+                  approvalWouldBeLate={approvalWouldBeLate}
                   onReportChange={(version, more) =>
                     setData((prev) =>
                       prev

@@ -95,7 +95,12 @@ permissions:
     - read:jira-user
     # POST /rest/api/3/issue/{key}/comment     (Jira REST v3: Classic scope write:jira-work)
     # Approval comment with the SHA-256 on the incident.
+    # Demo scenario: POST /rest/api/3/issue/bulk, POST /rest/api/3/issueLink, comments.
     - write:jira-work
+    # POST /wiki/api/v2/pages                (Confluence REST v2: write:page:confluence)
+    # NovaBank demo scenario only: creates the runbook / service overview / policy pages
+    # in the space the user picks.
+    - write:page:confluence
     # RegulatoryCase records in Forge KVS (key case:{issueKey})
     - storage:app
 app:

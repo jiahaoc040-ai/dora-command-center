@@ -115,6 +115,23 @@ describe('approveVersion / verifyVersion', () => {
     expect(verifyVersion(approved, null)).toMatchObject({ verified: false, prevHashMatches: false, mismatchedFields: [] });
   });
 
+  it('a late submission reason is stored trimmed and covered by the hash', () => {
+    const plain = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', prev);
+    const late = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', prev, '  Database outage delayed the report.  ');
+    expect(late.lateSubmissionReason).toBe('Database outage delayed the report.');
+    expect(late.hash).toBe(certificateHash({ ...input(), prevHash: prev, lateSubmissionReason: 'Database outage delayed the report.' }));
+    expect(late.hash).not.toBe(plain.hash);
+    const tampered = structuredClone(late);
+    tampered.lateSubmissionReason = 'Something else entirely, edited later';
+    expect(verifyVersion(tampered, prev).mismatchedFields).toEqual(['lateSubmissionReason']);
+  });
+
+  it('without a late reason the hash is the same as before (no key added)', () => {
+    const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', prev);
+    expect('lateSubmissionReason' in approved).toBe(false);
+    expect(approved.hash).toBe(certificateHash({ ...input(), prevHash: prev }));
+  });
+
   it('first approved version has prevHash null', () => {
     const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', null);
     expect(approved.prevHash).toBeNull();

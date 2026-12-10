@@ -49,21 +49,6 @@ export function contextAccountId(context: unknown): { accountId: string; source:
   return null;
 }
 
-/**
- * Key names only (no values), two levels deep, for diagnostics:
- * { a: { b: 1, c: 2 }, d: 3 } -> "a{b,c},d".
- */
-export function keyTree(value: unknown, depth = 2): string {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return '';
-  return Object.keys(value as Record<string, unknown>)
-    .map((k) => {
-      const child = (value as Record<string, unknown>)[k];
-      const inner = depth > 1 ? keyTree(child, depth - 1) : '';
-      return inner ? `${k}{${inner}}` : k;
-    })
-    .join(',');
-}
-
 export type ActionErrorCode =
   | 'NO_ISSUE'
   | 'USER_UNKNOWN'

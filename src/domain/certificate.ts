@@ -1,7 +1,8 @@
 /**
  * Approval certificate: canonical JSON and SHA-256 over
- * { body, approvedBy, approvedAt, prevHash }, chained per case through
- * prevHash. Server-side only (node:crypto).
+ * { body, approvedBy, approvedAt, prevHash, lateSubmissionReason? }, chained
+ * per case through prevHash. lateSubmissionReason is omitted when absent, so
+ * on-time approvals hash exactly as before. Server-side only (node:crypto).
  */
 import { createHash } from 'node:crypto';
 import type { InitialNotification, ReportVersion } from './reportFields';
@@ -36,6 +37,7 @@ export interface CertificateInput {
   approvedBy: string;
   approvedAt: string;
   prevHash: string | null;
+  lateSubmissionReason?: string;
 }
 
 export const certificateHash = (input: CertificateInput): string => sha256Hex(canonicalJson(input));
@@ -47,6 +49,9 @@ export function certificateFieldHashes(input: CertificateInput): Record<string, 
   out.approvedBy = sha256Hex(canonicalJson(input.approvedBy));
   out.approvedAt = sha256Hex(canonicalJson(input.approvedAt));
   out.prevHash = sha256Hex(canonicalJson(input.prevHash));
+  if (input.lateSubmissionReason !== undefined) {
+    out.lateSubmissionReason = sha256Hex(canonicalJson(input.lateSubmissionReason));
+  }
   return out;
 }
 
@@ -56,14 +61,17 @@ export function approveVersion(
   approvedBy: string,
   approvedAt: string,
   prevHash: string | null,
+  lateSubmissionReason?: string,
 ): ReportVersion {
-  const input: CertificateInput = { body: draft.body, approvedBy, approvedAt, prevHash };
+  const reason = lateSubmissionReason?.trim() || undefined;
+  const input: CertificateInput = { body: draft.body, approvedBy, approvedAt, prevHash, lateSubmissionReason: reason };
   return {
     ...draft,
     status: 'approved',
     approvedBy,
     approvedAt,
     prevHash,
+    ...(reason ? { lateSubmissionReason: reason } : {}),
     hash: certificateHash(input),
     fieldHashes: certificateFieldHashes(input),
   };
@@ -89,6 +97,7 @@ export function verifyVersion(v: ReportVersion, expectedPrevHash: string | null)
     approvedBy: v.approvedBy ?? '',
     approvedAt: v.approvedAt ?? '',
     prevHash: v.prevHash ?? null,
+    lateSubmissionReason: v.lateSubmissionReason,
   };
   const computedHash = certificateHash(input);
   const now = certificateFieldHashes(input);

@@ -30,6 +30,8 @@ Rules. Follow them in order and do not skip any.
    with reportJson set to the complete JSON as a string. If it returns SCHEMA_INVALID, fix every error
    listed in errors and call it again. Retry at most 2 times; if it still fails, show the user the
    remaining errors and stop.
+   Call save-report-draft only once per request: after a successful save, do not save the same
+   draft again (each call creates a new version).
 
 6. After a successful save, reply in short English:
    - the saved version id;

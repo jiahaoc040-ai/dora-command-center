@@ -164,14 +164,12 @@ describe('buildEvidence: transformation', () => {
     expect(e1.excerpt).toBe('SEPA card authorisations time out.\nStarted 08:12 UTC.');
   });
 
-  it('comment title: author · UTC (local) time — "first 60 chars…"', () => {
+  it('comment title: "Comment by {author} · posted {time}", the text stays in the excerpt', () => {
     const { items } = build(allOk());
-    expect(items[1].title).toBe('Jonas Weber · 2026-12-12 08:15 UTC (09:15 CET) — "Paging the payments on-call."');
-    // +0100 is converted to UTC; long text is cut at 60 characters with an ellipsis.
-    expect(items[2].title).toBe(
-      'Lena Vogel · 2026-12-12 08:40 UTC (09:40 CET) — "Failover to the secondary DB completed at 08:39; card author…"',
-    );
-    expect(items[2].excerpt).toBe(LONG_COMMENT); // excerpt keeps the full text (up to 500)
+    expect(items[1].title).toBe('Comment by Jonas Weber · posted 2026-12-12 08:15 UTC (09:15 CET)');
+    // +0100 is converted to UTC.
+    expect(items[2].title).toBe('Comment by Lena Vogel · posted 2026-12-12 08:40 UTC (09:40 CET)');
+    expect(items[2].excerpt).toBe(LONG_COMMENT);
   });
 
   it('linked issue title is "KEY: summary"; status is a separate field', () => {
@@ -218,15 +216,9 @@ describe('comment titles', () => {
     expect(commentTime('yesterday')).toBe('yesterday');
   });
 
-  it('no ellipsis at exactly 60 characters; empty comment has no quote', () => {
-    const sixty = 'x'.repeat(60);
-    expect(commentTitle('A', '2026-12-12T08:15:00Z', sixty)).toBe(`A · 2026-12-12 08:15 UTC (09:15 CET) — "${sixty}"`);
-    expect(commentTitle('A', '2026-12-12T08:15:00Z', '   ')).toBe('A · 2026-12-12 08:15 UTC (09:15 CET)');
-  });
-
-  it('flattens newlines and counts CJK as one character each', () => {
-    const t = commentTitle('A', '2026-12-12T08:15:00Z', `第一行\n${'字'.repeat(70)}`);
-    expect(t).toBe(`A · 2026-12-12 08:15 UTC (09:15 CET) — "第一行 ${'字'.repeat(56)}…"`);
+  it('labels the posting time, so an event time in the text is not read as a contradiction', () => {
+    expect(commentTitle('A', '2026-12-10T07:29:00Z')).toBe('Comment by A · posted 2026-12-10 07:29 UTC (08:29 CET)');
+    expect(commentTitle('A', '2026-12-10T07:29:00Z', 'UTC')).toBe('Comment by A · posted 2026-12-10 07:29 UTC');
   });
 });
 

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { checkApproval, checkRequestChanges, FOUR_EYES_MESSAGE, requestChangesVersion } from './approval';
+import {
+  checkApproval,
+  checkLateReason,
+  checkRequestChanges,
+  FOUR_EYES_MESSAGE,
+  isLateSubmission,
+  LATE_REASON_MIN,
+  requestChangesVersion,
+} from './approval';
 import type { InitialNotification, ReportVersion } from './reportFields';
 
 const unknown = { value: null, evidenceIds: [], status: 'unknown' as const };
@@ -106,5 +114,34 @@ describe('request changes', () => {
     const r = requestChangesVersion(version(), 'acc-requester', ' Add Member States ', '2026-12-10T11:00:00.000Z');
     expect(r.status).toBe('changes-requested');
     expect(r.review).toEqual({ reviewer: 'acc-requester', reason: 'Add Member States', reviewedAt: '2026-12-10T11:00:00.000Z' });
+  });
+});
+
+describe('late submission (Delegated Regulation 2025/301 Art 5(3))', () => {
+  const deadline = new Date('2026-12-10T14:40:00Z');
+
+  it('late only when the first approval comes after the initial deadline', () => {
+    expect(isLateSubmission(deadline, new Date('2026-12-10T14:40:00Z'), false)).toBe(false);
+    expect(isLateSubmission(deadline, new Date('2026-12-10T14:40:01Z'), false)).toBe(true);
+    expect(isLateSubmission(deadline, new Date('2026-12-11T09:00:00Z'), true)).toBe(false);
+  });
+
+  it('a reason of at least 20 characters (trimmed) is required when late', () => {
+    expect(LATE_REASON_MIN).toBe(20);
+    expect(checkLateReason(false, undefined)).toEqual({ ok: true });
+    expect(checkLateReason(true, undefined).ok).toBe(false);
+    expect(checkLateReason(true, 'x'.repeat(19)).ok).toBe(false);
+    expect(checkLateReason(true, `   ${'x'.repeat(19)}   `).ok).toBe(false);
+    expect(checkLateReason(true, 'x'.repeat(20))).toEqual({ ok: true });
+    expect(checkLateReason(true, 'x'.repeat(2001)).ok).toBe(false);
+    expect(checkLateReason(true, 42).ok).toBe(false);
+  });
+
+  it('checkApproval applies the late rule after the four-eyes rule', () => {
+    const base = { version: version(), latestVersionId: 'v2', approverId: 'acc-approver', acknowledgedUnknown: 0 };
+    expect(checkApproval({ ...base, late: true })).toMatchObject({ ok: false, error: expect.stringMatching(/reason for late submission/) });
+    expect(checkApproval({ ...base, late: true, lateReason: 'Rollback took priority over reporting.' })).toEqual({ ok: true });
+    expect(checkApproval({ ...base, late: false })).toEqual({ ok: true });
+    expect(checkApproval({ ...base, approverId: 'acc-requester', late: true, lateReason: 'Rollback took priority over reporting.' })).toMatchObject({ error: FOUR_EYES_MESSAGE });
   });
 });

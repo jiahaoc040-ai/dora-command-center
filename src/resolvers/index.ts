@@ -3,6 +3,8 @@ import api, { route, type APIResponse } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import type {
   CaseResult,
+  DemoOptions,
+  DemoResult,
   EvidenceResult,
   PanelData,
   ApproveResult,
@@ -40,10 +42,26 @@ import {
   putReportVersion,
   saveReportVersion,
 } from '../storage';
-import { checkApproval, checkRequestChanges, requestChangesVersion } from '../domain/approval';
+import { checkApproval, checkRequestChanges, isLateSubmission, requestChangesVersion } from '../domain/approval';
+import { computeDeadlines } from '../domain/deadlines';
+import { parseJiraDateTime } from '../domain/jiraDate';
 import { approveVersion, verifyVersion } from '../domain/certificate';
 import { formatDualIso, resolveTimeZone, TIME_ZONE_ENV } from '../domain/time';
 import type { ReportVersion } from '../domain/reportFields';
+import {
+  DEMO_CLASSIFICATION,
+  DEMO_PAGES,
+  demoComments,
+  demoIssueUpdates,
+  demoKey,
+  demoTimeline,
+  LINKED_TYPE_PREFERENCE,
+  MAIN_TYPE_PREFERENCE,
+  pickIssueType,
+  type DemoPage,
+  type DemoRecord,
+  type IssueTypeMeta,
+} from '../domain/demoScenario';
 import {
   caseKey,
   panelState,
@@ -93,9 +111,12 @@ async function getIncident(issueKey: string): Promise<Section<IncidentInfo>> {
   };
 }
 
-/** RUNBOOK_SPACE_KEY, validated before it is put into CQL. */
-function runbookSpaceKey(): Section<string> {
-  const spaceKey = process.env[SPACE_KEY_ENV];
+/**
+ * The case's Confluence space (set when the demo scenario created pages in a
+ * chosen space), else RUNBOOK_SPACE_KEY; validated before it is put into CQL.
+ */
+function runbookSpaceKey(caseSpaceKey?: string): Section<string> {
+  const spaceKey = caseSpaceKey || process.env[SPACE_KEY_ENV];
   if (!spaceKey) {
     return { ok: false, error: `Variable ${SPACE_KEY_ENV} is not set (forge variables set ${SPACE_KEY_ENV} <KEY>)` };
   }
@@ -106,8 +127,8 @@ function runbookSpaceKey(): Section<string> {
   return { ok: true, value: spaceKey };
 }
 
-async function getRunbooks(): Promise<Section<RunbookLink[]>> {
-  const key = runbookSpaceKey();
+async function getRunbooks(caseSpaceKey?: string): Promise<Section<RunbookLink[]>> {
+  const key = runbookSpaceKey(caseSpaceKey);
   if (!key.ok) return key;
   const spaceKey = key.value;
 
@@ -191,8 +212,8 @@ function fetchLinkedIssue(key: string): Promise<Section<JiraIssueResponse>> {
  * results than needed are requested so templates and the homepage can be
  * dropped in selectRelevantPages. Scope: search:confluence.
  */
-async function fetchConfluencePages(keywords: string[]): Promise<Section<ConfluenceSearchResponse>> {
-  const key = runbookSpaceKey();
+async function fetchConfluencePages(keywords: string[], caseSpaceKey?: string): Promise<Section<ConfluenceSearchResponse>> {
+  const key = runbookSpaceKey(caseSpaceKey);
   if (!key.ok) return key;
   const cql = buildRelevantPagesCql(key.value, keywords);
   // excerpt=indexed_unescaped: plain-text excerpt from the index, no highlight markup.
@@ -218,8 +239,8 @@ function fetchPageBody(pageId: string): Promise<Section<ConfluencePageResponse>>
  * evidence. v2 GET /spaces?keys= is the only documented source of the id.
  * Scope: read:space:confluence.
  */
-async function fetchSpaceHomepageId(): Promise<Section<string | null>> {
-  const key = runbookSpaceKey();
+async function fetchSpaceHomepageId(caseSpaceKey?: string): Promise<Section<string | null>> {
+  const key = runbookSpaceKey(caseSpaceKey);
   if (!key.ok) return key;
   const res = await fetchJson<{ results?: Array<{ key?: string; homepageId?: string | number | null }> }>(
     'Confluence GET space',
@@ -306,10 +327,13 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
     };
   }
   // Independent sections: one failure must not hide the others.
+  const casePromise = getRegulatoryCase(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) }));
   const [incident, regulatoryCase, runbooks, evidence] = await Promise.all([
     getIncident(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
-    getRegulatoryCase(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
-    getRunbooks().catch((e: unknown) => ({ ok: false as const, error: String(e) })),
+    casePromise,
+    casePromise
+      .then((c) => getRunbooks(c.ok ? c.value?.runbookSpaceKey : undefined))
+      .catch((e: unknown) => ({ ok: false as const, error: String(e) })),
     getEvidence(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
   ]);
   const unavailable = { ok: false as const, error: 'Regulatory case unavailable' };
@@ -441,12 +465,16 @@ resolver.define(
  * (<=20 linked issues, 1 Confluence search), then (<=15 page bodies). durationMs is returned so the panel can show the real timing.
  */
 resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> => {
-  const started = Date.now();
   const issueKey = issueKeyFromContext(context);
   if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
   const collectedBy: string | undefined = context.accountId;
   if (!collectedBy) return { ok: false, error: 'No accountId in resolver context' };
+  return collectEvidenceFor(issueKey, collectedBy);
+});
 
+/** Collects and stores evidence for a classified case (panel button and demo scenario). */
+async function collectEvidenceFor(issueKey: string, collectedBy: string): Promise<EvidenceResult> {
+  const started = Date.now();
   try {
     // Server-side gate: evidence only for cases classified as major.
     const existingCase = await getRegulatoryCase(issueKey);
@@ -454,12 +482,13 @@ resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> 
     if (panelState(existingCase.value) !== 'classified') {
       return { ok: false, error: 'Evidence can only be collected after the case is classified as major' };
     }
+    const spaceKey = existingCase.value?.runbookSpaceKey;
 
     // Round 1: independent sources in parallel.
     const [issue, comments, spaceHomepageId] = await Promise.all([
       fetchEvidenceIssue(issueKey),
       fetchComments(issueKey),
-      fetchSpaceHomepageId(),
+      fetchSpaceHomepageId(spaceKey),
     ]);
 
     // Round 2: linked issues (descriptions are not embedded in issuelinks) and
@@ -475,7 +504,7 @@ resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> 
           .slice(0, LINKED_ISSUE_LIMIT)
           .map(async (t): Promise<LinkedIssueFetch> => ({ key: t.key, detail: await fetchLinkedIssue(t.key) })),
       ),
-      fetchConfluencePages(keywords),
+      fetchConfluencePages(keywords, spaceKey),
     ]);
 
     // Round 3: bodies of the pages that will be kept (search excerpts are ~50 characters).
@@ -510,7 +539,8 @@ resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> 
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
-});
+}
+
 
 /** Loads the case and the requested version for the review resolvers. */
 async function loadVersion(
@@ -541,20 +571,42 @@ resolver.define('approveReport', async ({ payload, context }): Promise<ApproveRe
   if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
   const approverId: string | undefined = context.accountId;
   try {
-    const { versionId, acknowledgedUnknown } = (payload ?? {}) as { versionId?: unknown; acknowledgedUnknown?: unknown };
+    const { versionId, acknowledgedUnknown, lateReason } = (payload ?? {}) as {
+      versionId?: unknown;
+      acknowledgedUnknown?: unknown;
+      lateReason?: unknown;
+    };
     const loaded = await loadVersion(issueKey, versionId);
     if (!loaded.ok) return loaded;
     const { regulatoryCase, version } = loaded.value;
+
+    // Late submission (Delegated Regulation (EU) 2025/301 Art 5(3)): approving the
+    // first initial notification after its deadline needs a reason, stored and hashed.
+    const approvedAt = new Date();
+    const prev = await previousApproved(issueKey, regulatoryCase, version.versionId);
+    const awareness = parseJiraDateTime(regulatoryCase.awarenessAt);
+    const classified = parseJiraDateTime(regulatoryCase.classifiedMajorAt);
+    if (!awareness || !classified) return { ok: false, error: 'Stored case timestamps cannot be parsed' };
+    const { initialDeadline } = computeDeadlines({ awarenessAt: awareness, classifiedMajorAt: classified });
+    const late = isLateSubmission(initialDeadline, approvedAt, prev !== null);
+
     const check = checkApproval({
       version,
       latestVersionId: regulatoryCase.reportVersionIds?.at(-1),
       approverId,
       acknowledgedUnknown,
+      late,
+      lateReason,
     });
     if (!check.ok) return check;
 
-    const prev = await previousApproved(issueKey, regulatoryCase, version.versionId);
-    const approved = approveVersion(version, approverId!, new Date().toISOString(), prev?.hash ?? null);
+    const approved = approveVersion(
+      version,
+      approverId!,
+      approvedAt.toISOString(),
+      prev?.hash ?? null,
+      late ? (lateReason as string) : undefined,
+    );
     await putReportVersion(issueKey, approved);
 
     const name = (await fetchDisplayName(approverId!)) ?? approverId!;
@@ -611,6 +663,213 @@ resolver.define('verifyReport', async ({ payload, context }): Promise<VerifyResu
     if (version.status !== 'approved') return { ok: false, error: `Version ${version.versionId} is not approved` };
     const prev = await previousApproved(issueKey, regulatoryCase, version.versionId);
     return { ok: true, value: verifyVersion(version, prev?.hash ?? null) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Load NovaBank demo scenario
+// ---------------------------------------------------------------------------
+
+/** Project of the issue the panel is on: extension context, else the issue's project field. */
+async function projectKeyFor(
+  context: { extension?: { project?: { key?: string } } },
+  issueKey: string,
+): Promise<Section<string>> {
+  const fromContext = context.extension?.project?.key;
+  if (fromContext) return { ok: true, value: fromContext };
+  const res = await fetchJson<{ fields?: { project?: { key?: string } } }>('Jira GET issue project', () =>
+    api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=project`, jsonHeaders),
+  );
+  if (!res.ok) return res;
+  const key = res.value.fields?.project?.key;
+  return key ? { ok: true, value: key } : { ok: false, error: `No project found for ${issueKey}` };
+}
+
+/** The demo incident recorded for the project, if it still exists. */
+async function existingDemo(projectKey: string): Promise<DemoRecord | null> {
+  const record = await kvs.get<DemoRecord>(demoKey(projectKey));
+  if (!record) return null;
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${record.issueKey}?fields=summary`, jsonHeaders);
+  return res.ok ? record : null;
+}
+
+/** Confluence spaces the user can see; an error means Confluence is not installed for the app or not accessible. */
+async function listSpaces(): Promise<Section<Array<{ id: string; key: string; name: string }>>> {
+  const res = await fetchJson<{ results?: Array<{ id?: string | number; key?: string; name?: string }> }>(
+    'Confluence GET spaces',
+    () => api.asUser().requestConfluence(route`/wiki/api/v2/spaces?limit=${100}`, jsonHeaders),
+  );
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    value: (res.value.results ?? [])
+      .filter((sp) => sp.id != null && sp.key)
+      .map((sp) => ({ id: String(sp.id), key: sp.key!, name: sp.name ?? sp.key! }))
+      .sort((x, y) => x.name.localeCompare(y.name)),
+  };
+}
+
+resolver.define('getDemoOptions', async ({ context }): Promise<DemoOptions> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  try {
+    const project = await projectKeyFor(context, issueKey);
+    if (!project.ok) return project;
+    const [existing, spaces] = await Promise.all([existingDemo(project.value), listSpaces()]);
+    return {
+      ok: true,
+      value: {
+        projectKey: project.value,
+        existingIssueKey: existing?.issueKey ?? null,
+        confluence: spaces.ok
+          ? { available: true, spaces: spaces.value }
+          : { available: false, reason: spaces.error },
+      },
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+/** Creates a demo page, or reuses a page with the same title in the space. Scope: write:page:confluence. */
+async function createDemoPage(spaceId: string, page: DemoPage): Promise<Section<string>> {
+  const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      spaceId,
+      status: 'current',
+      title: page.title,
+      body: { representation: 'storage', value: page.storage },
+    }),
+  });
+  if (res.ok) return { ok: true, value: String(((await res.json()) as { id?: string | number }).id ?? '') };
+  const created = await failure(res, `Confluence create page "${page.title}"`);
+  const existing = await fetchJson<{ results?: Array<{ id?: string | number }> }>('Confluence GET pages', () =>
+    api.asUser().requestConfluence(route`/wiki/api/v2/pages?space-id=${spaceId}&title=${page.title}&limit=${1}`, jsonHeaders),
+  );
+  const id = existing.ok ? existing.value.results?.[0]?.id : undefined;
+  return id != null ? { ok: true, value: String(id) } : created;
+}
+
+/**
+ * "Load NovaBank demo scenario": in the project of the current issue, creates
+ * the incident, 3 related issues and 4 timeline comments (times relative to
+ * now), optionally 3 Confluence pages in a chosen space, then opens and
+ * classifies the case and collects evidence. One demo incident per project.
+ */
+resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoResult> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  const accountId: string | undefined = context.accountId;
+  if (!accountId) return { ok: false, error: 'No accountId in resolver context' };
+  const warnings: string[] = [];
+  try {
+    const project = await projectKeyFor(context, issueKey);
+    if (!project.ok) return project;
+    const projectKey = project.value;
+
+    const existing = await existingDemo(projectKey);
+    if (existing) return { ok: true, value: { issueKey: existing.issueKey, existing: true, warnings } };
+
+    // Issue types available in the project.
+    const meta = await fetchJson<{ issueTypes?: IssueTypeMeta[] }>('Jira GET issue types', () =>
+      api.asUser().requestJira(route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes`, jsonHeaders),
+    );
+    if (!meta.ok) return meta;
+    const types = meta.value.issueTypes ?? [];
+    const mainType = pickIssueType(types, MAIN_TYPE_PREFERENCE);
+    const linkedType = pickIssueType(types, LINKED_TYPE_PREFERENCE);
+    if (!mainType || !linkedType) return { ok: false, error: `No usable issue type in project ${projectKey}` };
+
+    // Incident + 3 related issues in one call.
+    const bulk = await api.asUser().requestJira(route`/rest/api/3/issue/bulk`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(demoIssueUpdates(projectKey, mainType.id, linkedType.id)),
+    });
+    const created = (await bulk.json().catch(() => ({}))) as {
+      issues?: Array<{ key: string }>;
+      errors?: Array<{ failedElementNumber?: number; elementErrors?: { errorMessages?: string[]; errors?: Record<string, string> } }>;
+    };
+    const errorText = (e: NonNullable<typeof created.errors>[number]) =>
+      [...(e.elementErrors?.errorMessages ?? []), ...Object.entries(e.elementErrors?.errors ?? {}).map(([k, v]) => `${k}: ${v}`)].join('; ');
+    const mainError = created.errors?.find((e) => e.failedElementNumber === 0);
+    if (!bulk.ok && !created.issues?.length) {
+      return { ok: false, error: `Jira bulk create: HTTP ${bulk.status} ${created.errors?.map(errorText).join(' | ') ?? ''}`.trim() };
+    }
+    if (mainError) return { ok: false, error: `Could not create the demo incident: ${errorText(mainError)}` };
+    created.errors?.forEach((e) => warnings.push(`Related issue ${e.failedElementNumber} not created: ${errorText(e)}`));
+    // Successful issues come back in request order; the incident was element 0.
+    const [incident, ...related] = created.issues ?? [];
+    if (!incident) return { ok: false, error: 'Jira did not return the created incident' };
+    const newKey = incident.key;
+    const record: DemoRecord = { issueKey: newKey, createdAt: new Date().toISOString(), createdBy: accountId };
+    await kvs.set(demoKey(projectKey), record);
+
+    // Links (parallel), then the timeline comments in order.
+    const t = demoTimeline(new Date());
+    const links = await Promise.all(
+      related.map((r) =>
+        api.asUser().requestJira(route`/rest/api/3/issueLink`, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: { name: 'Relates' }, inwardIssue: { key: newKey }, outwardIssue: { key: r.key } }),
+        }),
+      ),
+    );
+    links.forEach((l, i) => {
+      if (!l.ok) warnings.push(`Link ${newKey} relates to ${related[i].key} failed: HTTP ${l.status}`);
+    });
+    for (const text of demoComments(t)) {
+      const c = await addIssueComment(newKey, text);
+      if (!c.ok) warnings.push(c.error);
+    }
+
+    // Confluence pages in the chosen space (optional).
+    let spaceKey: string | undefined;
+    const spaceId = (payload as { spaceId?: unknown } | undefined)?.spaceId;
+    if (typeof spaceId === 'string' && /^\d+$/.test(spaceId)) {
+      const space = await fetchJson<{ key?: string }>('Confluence GET space', () =>
+        api.asUser().requestConfluence(route`/wiki/api/v2/spaces/${spaceId}`, jsonHeaders),
+      );
+      if (space.ok && space.value.key) {
+        spaceKey = space.value.key;
+        const pages = await Promise.all(DEMO_PAGES.map((pg) => createDemoPage(spaceId, pg)));
+        pages.forEach((pg) => {
+          if (!pg.ok) warnings.push(pg.error);
+        });
+      } else {
+        warnings.push(`Confluence space ${spaceId} could not be read; pages were not created`);
+      }
+    }
+
+    // Open and classify the case with the scenario's times, then collect evidence.
+    const now = new Date();
+    const opened = openCase({
+      issueKey: newKey,
+      awarenessAt: t.alertAt.toISOString(),
+      entity: entityFromEnv(),
+      entityIncidentCode: `NB-${newKey}`,
+      now,
+    });
+    const classified = classifyAsMajor(opened, {
+      criteria: DEMO_CLASSIFICATION.criteria,
+      rationale: DEMO_CLASSIFICATION.rationale,
+      decidedBy: accountId,
+      classifiedMajorAt: t.declaredMajorAt.toISOString(),
+      now,
+    });
+    await kvs.set(caseKey(newKey), spaceKey ? { ...classified, runbookSpaceKey: spaceKey } : classified);
+
+    const evidence = await collectEvidenceFor(newKey, accountId);
+    if (!evidence.ok) warnings.push(`Evidence: ${evidence.error}`);
+    else if (spaceKey && !evidence.value.items.some((e) => e.source === 'confluence-page')) {
+      warnings.push('The new Confluence pages are not in search yet; click Refresh evidence on the demo incident in a minute.');
+    }
+    return { ok: true, value: { issueKey: newKey, existing: false, warnings } };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

@@ -120,3 +120,24 @@ export function formatRemaining(ms: number): string {
   const body = `${days > 0 ? `${days}d ` : ''}${hours}h ${String(mins).padStart(2, '0')}m`;
   return overdue ? `overdue by ${body}` : `${body} left`;
 }
+
+/**
+ * State of one report deadline (Delegated Regulation (EU) 2025/301 Art 5(3)
+ * on late submission): approved (on time or late), overdue (passed, not
+ * approved), or pending.
+ */
+export type DeadlineState =
+  | { kind: 'approved'; approvedAt: Date; late: boolean }
+  | { kind: 'overdue'; overdueMs: number }
+  | { kind: 'pending'; remainingMs: number };
+
+export function deadlineState(deadline: Date, now: Date, approvedAt?: Date | null): DeadlineState {
+  if (approvedAt) return { kind: 'approved', approvedAt, late: approvedAt.getTime() > deadline.getTime() };
+  const ms = deadline.getTime() - now.getTime();
+  return ms < 0 ? { kind: 'overdue', overdueMs: -ms } : { kind: 'pending', remainingMs: ms };
+}
+
+/** "Overdue by 2h 05m" / "Overdue by 1d 3h 00m" */
+export function formatOverdue(overdueMs: number): string {
+  return `Overdue by ${formatRemaining(Math.abs(overdueMs)).replace(/ left$/, '')}`;
+}

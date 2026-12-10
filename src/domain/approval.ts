@@ -6,6 +6,32 @@ import { requesterOf, statusCounts, type ReportReview, type ReportVersion } from
 
 export const FOUR_EYES_MESSAGE = 'Four-eyes rule: the person who requested this draft cannot approve it.';
 export const REVIEW_REASON_MAX = 2000;
+/** Minimum length of the reason for late submission (Delegated Regulation (EU) 2025/301 Art 5(3)). */
+export const LATE_REASON_MIN = 20;
+
+/**
+ * An approval is a late submission when it happens after the initial
+ * deadline and no earlier version was approved (approving a correction after
+ * the first submission is not a late submission).
+ */
+export function isLateSubmission(initialDeadline: Date, approvedAt: Date, hasEarlierApproval: boolean): boolean {
+  return !hasEarlierApproval && approvedAt.getTime() > initialDeadline.getTime();
+}
+
+export function checkLateReason(late: boolean, reason: unknown): Check {
+  if (!late) return { ok: true };
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  if (text.length < LATE_REASON_MIN) {
+    return {
+      ok: false,
+      error: `The initial notification is overdue: a reason for late submission of at least ${LATE_REASON_MIN} characters is required.`,
+    };
+  }
+  if (text.length > REVIEW_REASON_MAX) {
+    return { ok: false, error: `The reason for late submission is too long (max ${REVIEW_REASON_MAX} characters).` };
+  }
+  return { ok: true };
+}
 
 type Check = { ok: true } | { ok: false; error: string };
 
@@ -27,6 +53,9 @@ export interface ApprovalRequest {
   approverId: string | undefined;
   /** The number of unknown fields the approver acknowledged in the panel. */
   acknowledgedUnknown: unknown;
+  /** Whether this approval is a late submission (isLateSubmission). */
+  late?: boolean;
+  lateReason?: unknown;
 }
 
 export function checkApproval(r: ApprovalRequest): Check {
@@ -46,7 +75,7 @@ export function checkApproval(r: ApprovalRequest): Check {
       error: `Acknowledge that ${unknown} fields are unknown and will be reported later before approving.`,
     };
   }
-  return { ok: true };
+  return checkLateReason(r.late === true, r.lateReason);
 }
 
 export function checkRequestChanges(v: ReportVersion, latestVersionId: string | undefined, reason: unknown): Check {

@@ -75,7 +75,7 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
   try {
     // requestedBy: /myself as the user, then the function context; never the payload.
     // The four-eyes rule depends on it, so an unknown caller fails closed.
-    const caller = await resolveCaller('save-report-draft', payload, context);
+    const caller = await resolveCaller('save-report-draft', context);
     if (!caller) {
       console.log('save-report-draft: USER_UNKNOWN');
       return actionError('USER_UNKNOWN', 'The user calling this action could not be identified, so the draft was not saved.');

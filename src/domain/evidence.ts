@@ -60,7 +60,6 @@ export interface EvidenceRecord {
 }
 
 export const EXCERPT_MAX = 1500;
-export const COMMENT_TITLE_CHARS = 60;
 /**
  * Fetch limits. With 1500-character excerpts the worst case (86 items, every
  * excerpt 1500 CJK characters, ~4.6 KB each) would be ~390 KiB, over the
@@ -239,19 +238,13 @@ export function commentTime(jiraDateTime: string | undefined, timeZone: string =
   return d ? formatDualTime(d, timeZone) : (jiraDateTime ?? '');
 }
 
-/** `{author} · {2026-12-10 07:28 UTC (08:28 CET)} — "{first 60 chars}…"` */
-export function commentTitle(
-  author: string,
-  created: string | undefined,
-  text: string,
-  timeZone: string = DEFAULT_TIME_ZONE,
-): string {
-  const head = `${author} · ${commentTime(created, timeZone)}`;
-  const flat = text.replace(/\s+/g, ' ').trim();
-  if (!flat) return head;
-  const chars = Array.from(flat);
-  const quote = chars.length > COMMENT_TITLE_CHARS ? `${chars.slice(0, COMMENT_TITLE_CHARS).join('')}…` : flat;
-  return `${head} — "${quote}"`;
+/**
+ * "Comment by {author} · posted {2026-12-10 07:28 UTC (08:28 CET)}". The
+ * posting time is labelled so it is not read as the time of an event the
+ * comment text describes; the text itself is in the excerpt.
+ */
+export function commentTitle(author: string, created: string | undefined, timeZone: string = DEFAULT_TIME_ZONE): string {
+  return `Comment by ${author} · posted ${commentTime(created, timeZone)}`;
 }
 
 /**
@@ -324,7 +317,7 @@ export function buildEvidence(
         source: 'jira-comment',
         ref: c.id,
         url: commentPath(incidentKey, c.id),
-        title: commentTitle(c.author?.displayName ?? 'Unknown', c.created, text, timeZone),
+        title: commentTitle(c.author?.displayName ?? 'Unknown', c.created, timeZone),
         excerpt: truncateChars(text),
       });
     }

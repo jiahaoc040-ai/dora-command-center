@@ -11,7 +11,19 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
      not before the awareness time, not in the future beyond 5 minutes of clock skew), and
      click **Classify as major** (`decidedBy` is the resolver context accountId, never a
      frontend-supplied value)
-  3. classified: countdowns to the DORA initial, intermediate and final report deadlines
+  3. classified: countdowns to the DORA initial, intermediate and final report deadlines.
+     A deadline that has passed while its report is not approved shows a red
+     "Overdue by Xh Ym"; an approved report shows "Approved" or "Approved late".
+- **Load NovaBank demo scenario** (no-case state; one demo per project, KVS `demo:{projectKey}`):
+  creates in the current project an incident (type Incident, else the first non-subtask type),
+  three related issues linked with "Relates", and four timeline comments whose `HH:MM UTC`
+  times are relative to now (alert -105 min, DB pool exhausted -95, declared major -80, rollback
+  done -10). If Confluence answers, the user can pick a space for three pages (Runbook, Service
+  Overview, ICT Incident Classification Policy); otherwise pages are skipped and the reason is
+  shown. It then opens the case (awareness = alert, classified = declared major, so the initial
+  deadline is about 2h40m away), collects evidence once, and links to the incident. If a demo
+  incident already exists in the project, the panel links to it instead. The chosen space is
+  stored on the case (`runbookSpaceKey`) and wins over `RUNBOOK_SPACE_KEY`.
 - the pages in one Confluence space whose title contains "Runbook"
 - once classified as major, the **Evidence registry** (KVS key `evidence:{issueKey}`):
   **Collect evidence** snapshots the incident (summary + description), each comment,
@@ -35,6 +47,7 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
     worst case exceeds the 240 KiB KVS value limit, so items are trimmed to a 200 KiB budget,
     least relevant first (Confluence pages, then newest comments, then linked issues; never
     the incident), with a warning saying how many were omitted.
+- evidence comment titles read `Comment by {name} · posted 2026-12-10 09:40 UTC (10:40 CET)`
 - every time is shown as `2026-12-10 09:40 UTC (10:40 CET)`, in the entity time zone from the
   forge variable `ENTITY_TIMEZONE` (IANA name, default `Europe/Berlin`); people are shown by
   display name (`GET /rest/api/3/user`), falling back to the accountId
@@ -50,8 +63,13 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
     generated a skeleton (`createdBy`).
   - With unknown fields, the approver must tick "I acknowledge N fields are unknown and will be
     reported later"; the resolver checks N against the draft.
+  - Late submission (Delegated Regulation (EU) 2025/301 Art 5(3)): approving the first
+    version after the initial deadline requires a "Reason for late submission" (at least 20
+    characters), stored as `lateSubmissionReason` and included in the hash; the Certificate card
+    shows it. Approving a correction after an earlier approval is not late.
   - Approval sets `status: 'approved'`, `approvedBy`, `approvedAt` and
-    `hash = SHA-256(canonicalJSON({ body, approvedBy, approvedAt, prevHash }))` (keys sorted
+    `hash = SHA-256(canonicalJSON({ body, approvedBy, approvedAt, prevHash, lateSubmissionReason? }))`
+    (the reason key is only present on late approvals) (keys sorted
     recursively, `src/domain/certificate.ts`), where `prevHash` is the hash of the case's previous
     approved version (null for the first). Approved and changes-requested versions are never
     rewritten; only the latest version can be reviewed, and a new draft (Rovo or skeleton)
@@ -77,8 +95,7 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   `{ ok: false, errorCode: 'SCHEMA_INVALID', errors }` for the agent to fix.
 - The caller (`requestedBy`) is `GET /rest/api/3/myself` as the user, then the function
   context's `principal.accountId` / `accountId`; never the payload. Without one the action returns
-  `USER_UNKNOWN`. Until the demo, each call logs the key names of the context and of
-  `payload.context` and the source used (`caller source=myself`).
+  `USER_UNKNOWN`. Each call logs one line with the source used (`caller source=myself`).
 - The issue comes from the Rovo invocation context. An `issueKey` input is only a fallback and
   is checked with the Authorize API (`BROWSE_PROJECTS`) before use.
 - Prompt: `rovo/prompts/dora-reporting-officer.txt`. Skill: `skills/dora-report-skill`
@@ -125,7 +142,7 @@ Open an incident, click the app button above Activity, and approve the
 "Allow access" prompt the first time (the resolver calls the APIs with `asUser()`).
 Adding a scope (`storage:app` on Day 2, `read:space:confluence` on Day 3.1,
 `read:page:confluence` and `read:permission:jira` on Day 4, `read:jira-user` and
-`write:jira-work` on Day 5) is a major version change: deploy
+`write:jira-work` on Day 5, `write:page:confluence` on Day 6) is a major version change: deploy
 with `forge deploy --approve MAJOR_VERSION_RULE`, then upgrade both installations
 (`forge install --upgrade -p jira --site <you>.atlassian.net` and
 `forge install --upgrade -p confluence --site <you>.atlassian.net`).

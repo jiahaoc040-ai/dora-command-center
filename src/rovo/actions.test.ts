@@ -186,14 +186,14 @@ describe('save-report-draft', () => {
     });
   });
 
-  it('USER_UNKNOWN when /myself fails and the context has no accountId; logs keys and source', async () => {
+  it('USER_UNKNOWN when /myself fails and the context has no accountId; logs the source only', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const payload = inContext({ reportJson: example });
     for (const ctx of [undefined, {}, { principal: {} }, { principal: { accountId: '' } }]) {
       expect(await saveReportDraft(payload, ctx as never)).toMatchObject({ ok: false, errorCode: 'USER_UNKNOWN' });
     }
     const lines = log.mock.calls.map((c) => String(c[0]));
-    expect(lines).toContain('save-report-draft: context keys=[principal{accountId}] payload.context keys=[jira{issueKey,url}]');
+    expect(lines.some((l) => l.includes('context keys'))).toBe(false);
     expect(lines).toContain(
       'save-report-draft: caller source=none (myself failed: asUser is not available in this module; no accountId in context)',
     );

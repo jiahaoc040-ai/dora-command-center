@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCaseContext, contextAccountId, keyTree, resolveIssueKey } from './agentContext';
+import { buildCaseContext, contextAccountId, resolveIssueKey } from './agentContext';
 import type { EvidenceRecord } from './evidence';
 import { classifyAsMajor, openCase } from './regulatoryCase';
 
@@ -105,15 +105,5 @@ describe('contextAccountId', () => {
     expect(contextAccountId({ principal: { accountId: '  ' } })).toBeNull();
     expect(contextAccountId({ principal: {} })).toBeNull();
     expect(contextAccountId(undefined)).toBeNull();
-  });
-});
-
-describe('keyTree', () => {
-  it('lists key names two levels deep, never values', () => {
-    const t = keyTree({ installContext: 'ari:secret', principal: { accountId: 'acc-1' }, jira: { a: { deep: 1 }, b: [1] } });
-    expect(t).toBe('installContext,principal{accountId},jira{a,b}');
-    expect(t).not.toContain('acc-1');
-    expect(keyTree(undefined)).toBe('');
-    expect(keyTree([1, 2])).toBe('');
   });
 });
