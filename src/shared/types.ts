@@ -71,6 +71,9 @@ export type DemoOptions = Section<{
     | { available: false; reason: string };
 }>;
 
-/** loadDemoScenario: the demo incident (existing: it was created before) and non-fatal problems. */
-export type DemoResult = Section<{ issueKey: string; existing: boolean; warnings: string[] }>;
+/**
+ * loadDemoScenario: the demo incident (existing: it was created before), notices
+ * (e.g. a Confluence page reused) and non-fatal problems.
+ */
+export type DemoResult = Section<{ issueKey: string; existing: boolean; notices: string[]; warnings: string[] }>;
 

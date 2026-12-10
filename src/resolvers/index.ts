@@ -53,6 +53,7 @@ import {
   demoPages,
   demoLinkedIssues,
   createdElementNumbers,
+  withUntranslatedNames,
   DEMO_PRIORITY_NAME,
   demoIncidentFields,
   descriptionWithIncidentKey,
@@ -768,8 +769,11 @@ resolver.define('getDemoOptions', async ({ context }): Promise<DemoOptions> => {
   }
 });
 
-/** Creates a demo page, or reuses a page with the same title in the space. Scope: write:page:confluence. */
-async function createDemoPage(spaceId: string, page: DemoPage): Promise<Section<string>> {
+/**
+ * Creates a demo page. When that fails and the space already has a page with
+ * the same title, that page is reused as it is (not overwritten). Scope: write:page:confluence.
+ */
+async function createDemoPage(spaceId: string, page: DemoPage): Promise<Section<{ id: string; reused: boolean }>> {
   const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -780,13 +784,13 @@ async function createDemoPage(spaceId: string, page: DemoPage): Promise<Section<
       body: { representation: 'storage', value: page.storage },
     }),
   });
-  if (res.ok) return { ok: true, value: String(((await res.json()) as { id?: string | number }).id ?? '') };
+  if (res.ok) return { ok: true, value: { id: String(((await res.json()) as { id?: string | number }).id ?? ''), reused: false } };
   const created = await failure(res, `Confluence create page "${page.title}"`);
   const existing = await fetchJson<{ results?: Array<{ id?: string | number }> }>('Confluence GET pages', () =>
     api.asUser().requestConfluence(route`/wiki/api/v2/pages?space-id=${spaceId}&title=${page.title}&limit=${1}`, jsonHeaders),
   );
   const id = existing.ok ? existing.value.results?.[0]?.id : undefined;
-  return id != null ? { ok: true, value: String(id) } : created;
+  return id != null ? { ok: true, value: { id: String(id), reused: true } } : created;
 }
 
 /**
@@ -801,20 +805,30 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
   const accountId: string | undefined = context.accountId;
   if (!accountId) return { ok: false, error: 'No accountId in resolver context' };
   const warnings: string[] = [];
+  const notices: string[] = [];
   try {
     const project = await projectKeyFor(context, issueKey);
     if (!project.ok) return project;
     const projectKey = project.value;
 
     const existing = await existingDemo(projectKey);
-    if (existing) return { ok: true, value: { issueKey: existing.issueKey, existing: true, warnings } };
+    if (existing) return { ok: true, value: { issueKey: existing.issueKey, existing: true, notices, warnings } };
 
     // Issue types available in the project.
     const meta = await fetchJson<{ issueTypes?: IssueTypeMeta[] }>('Jira GET issue types', () =>
       api.asUser().requestJira(route`/rest/api/3/issue/createmeta/${projectKey}/issuetypes`, jsonHeaders),
     );
     if (!meta.ok) return meta;
-    const types = meta.value.issueTypes ?? [];
+    let types = meta.value.issueTypes ?? [];
+    // untranslatedName (English, independent of the UI language) picks Incident on a site
+    // in another language. When the create metadata lacks it, take it from
+    // GET /rest/api/3/issuetype (read:jira-work); on failure, names are used as they are.
+    if (!types.some((ty) => ty.untranslatedName)) {
+      const all = await fetchJson<Array<{ id?: string; untranslatedName?: string }>>('Jira GET all issue types', () =>
+        api.asUser().requestJira(route`/rest/api/3/issuetype`, jsonHeaders),
+      );
+      if (all.ok) types = withUntranslatedNames(types, all.value);
+    }
     const mainType = pickIssueType(types, MAIN_TYPE_PREFERENCE);
     const linkedType = pickIssueType(types, LINKED_TYPE_PREFERENCE);
     if (!mainType || !linkedType) return { ok: false, error: `No usable issue type in project ${projectKey}` };
@@ -933,9 +947,11 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
       );
       if (space.ok && space.value.key) {
         spaceKey = space.value.key;
-        const pages = await Promise.all(demoPages(t).map((pg) => createDemoPage(spaceId, pg)));
-        pages.forEach((pg) => {
+        const demoPageList = demoPages(t);
+        const pages = await Promise.all(demoPageList.map((pg) => createDemoPage(spaceId, pg)));
+        pages.forEach((pg, i) => {
           if (!pg.ok) warnings.push(pg.error);
+          else if (pg.value.reused) notices.push(`Reused existing page: ${demoPageList[i].title}`);
         });
       } else {
         warnings.push(`Confluence space ${spaceId} could not be read; pages were not created`);
@@ -965,7 +981,7 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
     else if (spaceKey && !evidence.value.items.some((e) => e.source === 'confluence-page')) {
       warnings.push('The new Confluence pages are not in search yet; click Refresh evidence on the demo incident in a minute.');
     }
-    return { ok: true, value: { issueKey: newKey, existing: false, warnings } };
+    return { ok: true, value: { issueKey: newKey, existing: false, notices, warnings } };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

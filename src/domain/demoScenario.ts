@@ -297,18 +297,39 @@ export function demoPages(t: DemoTimeline): DemoPage[] {
 
 export interface IssueTypeMeta {
   id: string;
+  /** Translated into the user's language (e.g. 事件 for Incident in a Chinese UI). */
   name: string;
+  /** Name in English, independent of the UI language, when Jira returns it. */
+  untranslatedName?: string;
   subtask?: boolean;
 }
 
-/** First non-subtask type whose name matches the preferences (in order), else the first non-subtask type. */
+const sameName = (a: string | undefined, b: string): boolean => a?.trim().toLowerCase() === b.toLowerCase();
+
+/**
+ * First non-subtask type matching the preferences in order: untranslatedName
+ * first (not affected by the UI language), then name. Otherwise the first
+ * non-subtask type.
+ */
 export function pickIssueType(types: IssueTypeMeta[], preferred: string[]): IssueTypeMeta | null {
   const usable = types.filter((t) => !t.subtask);
   for (const name of preferred) {
-    const match = usable.find((t) => t.name.trim().toLowerCase() === name.toLowerCase());
+    const match = usable.find((t) => sameName(t.untranslatedName, name)) ?? usable.find((t) => sameName(t.name, name));
     if (match) return match;
   }
   return usable[0] ?? null;
+}
+
+/**
+ * Adds untranslatedName from GET /rest/api/3/issuetype to the project's create
+ * metadata types (matched by id) where the create metadata lacks it.
+ */
+export function withUntranslatedNames(
+  types: IssueTypeMeta[],
+  all: Array<{ id?: string; untranslatedName?: string }>,
+): IssueTypeMeta[] {
+  const byId = new Map(all.filter((t) => t.id && t.untranslatedName).map((t) => [t.id!, t.untranslatedName!]));
+  return types.map((t) => (t.untranslatedName || !byId.has(t.id) ? t : { ...t, untranslatedName: byId.get(t.id) }));
 }
 
 export const MAIN_TYPE_PREFERENCE = ['Incident'];

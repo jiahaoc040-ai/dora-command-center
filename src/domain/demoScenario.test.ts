@@ -19,6 +19,7 @@ import {
   LINKED_TYPE_PREFERENCE,
   MAIN_TYPE_PREFERENCE,
   pickIssueType,
+  withUntranslatedNames,
 } from './demoScenario';
 
 const NOW = new Date('2026-12-10T12:00:37.500Z');
@@ -240,5 +241,49 @@ describe('related issues point at the created incident', () => {
   it('no update when the key is already NBOPS-1 or the text has no key', () => {
     expect(descriptionWithIncidentKey(linked[0], 'NBOPS-1')).toBeNull();
     expect(descriptionWithIncidentKey({ summary: 's', description: 'no key here' }, 'OPS-42')).toBeNull();
+  });
+});
+
+describe('issue type in a translated UI (zh-TW site)', () => {
+  // Jira returns name in the user's language; untranslatedName stays English.
+  const zh = [
+    { id: '10001', name: '任務', untranslatedName: 'Task' },
+    { id: '10002', name: '事件', untranslatedName: 'Incident' },
+    { id: '10003', name: '子任務', untranslatedName: 'Sub-task', subtask: true },
+  ];
+
+  it('picks Incident by untranslatedName, not the first type', () => {
+    expect(pickIssueType(zh, MAIN_TYPE_PREFERENCE)?.id).toBe('10002');
+    expect(pickIssueType(zh, LINKED_TYPE_PREFERENCE)?.id).toBe('10001');
+  });
+
+  it('untranslatedName wins over a name that happens to match', () => {
+    const types = [
+      { id: '1', name: 'Incident', untranslatedName: 'Problem' },
+      { id: '2', name: '事件', untranslatedName: 'Incident' },
+    ];
+    expect(pickIssueType(types, MAIN_TYPE_PREFERENCE)?.id).toBe('2');
+  });
+
+  it('falls back to name when untranslatedName is missing', () => {
+    expect(pickIssueType([{ id: '1', name: 'Task' }, { id: '2', name: 'Incident' }], MAIN_TYPE_PREFERENCE)?.id).toBe('2');
+  });
+
+  it('withUntranslatedNames merges by id from GET /rest/api/3/issuetype', () => {
+    const meta = [
+      { id: '10001', name: '任務' },
+      { id: '10002', name: '事件' },
+    ];
+    const merged = withUntranslatedNames(meta, [
+      { id: '10002', untranslatedName: 'Incident' },
+      { id: '10001', untranslatedName: 'Task' },
+      { id: '99', untranslatedName: 'Epic' },
+    ]);
+    expect(merged).toEqual([
+      { id: '10001', name: '任務', untranslatedName: 'Task' },
+      { id: '10002', name: '事件', untranslatedName: 'Incident' },
+    ]);
+    expect(pickIssueType(merged, MAIN_TYPE_PREFERENCE)?.id).toBe('10002');
+    expect(withUntranslatedNames(meta, [])).toEqual(meta);
   });
 });

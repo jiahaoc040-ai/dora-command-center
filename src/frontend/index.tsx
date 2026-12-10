@@ -209,6 +209,11 @@ const DemoLoader = () => {
               ? 'A demo incident already exists in this project; nothing new was created.'
               : 'Demo incident created: case opened, classified as major and evidence collected.'}
           </Text>
+          {result.value.notices.map((n, i) => (
+            <SectionMessage key={`n${i}`} appearance="information">
+              <Text>{n}</Text>
+            </SectionMessage>
+          ))}
           {result.value.warnings.map((w, i) => (
             <Text key={i}>{w}</Text>
           ))}
