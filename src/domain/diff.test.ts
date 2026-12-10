@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import { approvedChain, chainSummary, defaultComparePair, diffReports, sameValue, shortHash } from './diff';
+import type { InitialNotification, ReportVersion } from './reportFields';
+
+const unknown = { value: null, evidenceIds: [], status: 'unknown' as const };
+const base = (): InitialNotification => ({
+  kind: 'initial',
+  incidentReferenceCode: { value: 'NB-NBOPS-1', evidenceIds: [], status: 'verified' },
+  detectedAt: { value: '2026-12-10T09:15:00.000Z', evidenceIds: [], status: 'verified' },
+  classifiedMajorAt: { value: '2026-12-10T09:40:00.000Z', evidenceIds: [], status: 'verified' },
+  description: { value: 'SEPA Instant Payments unavailable', evidenceIds: ['E1'], status: 'verified' },
+  classificationCriteria: { value: ['critical-services'], evidenceIds: [], status: 'verified' },
+  geographicalSpread: { value: ['DE', 'FR'], evidenceIds: ['E1'], status: 'inferred', note: 'From the description' },
+  discovery: unknown,
+  originatesFromThirdParty: { value: false, evidenceIds: ['E3'], status: 'inferred', note: 'No vendor named' },
+  bcpActivated: unknown,
+  otherInformation: unknown,
+  missingInformation: ['How the incident was discovered'],
+});
+
+describe('diffReports', () => {
+  it('no changes between equal bodies', () => {
+    expect(diffReports(base(), base())).toEqual([]);
+  });
+
+  it('reports value, status and evidence changes, only for changed fields, in Annex I order', () => {
+    const to = base();
+    to.originatesFromThirdParty = { value: false, evidenceIds: ['E3', 'E7'], status: 'verified' };
+    to.geographicalSpread = { value: ['DE', 'FR', 'NL', 'ES', 'IT'], evidenceIds: ['E2'], status: 'inferred', note: 'x' };
+    to.discovery = { value: 'Monitoring alert', evidenceIds: ['E4'], status: 'verified' };
+    const d = diffReports(base(), to);
+    expect(d.map((c) => c.annex)).toEqual(['2.6', '2.7', '2.8']);
+    expect(d[0]).toEqual({
+      key: 'geographicalSpread',
+      annex: '2.6',
+      label: 'Member States affected',
+      value: { from: ['DE', 'FR'], to: ['DE', 'FR', 'NL', 'ES', 'IT'] },
+      evidenceAdded: ['E2'],
+      evidenceRemoved: ['E1'],
+    });
+    expect(d[1]).toMatchObject({ value: { from: null, to: 'Monitoring alert' }, status: { from: 'unknown', to: 'verified' }, evidenceAdded: ['E4'] });
+    // inferred -> verified with the same value: status and evidence only.
+    expect(d[2]).toEqual({
+      key: 'originatesFromThirdParty',
+      annex: '2.8',
+      label: 'Originates from a third-party provider',
+      status: { from: 'inferred', to: 'verified' },
+      evidenceAdded: ['E7'],
+      evidenceRemoved: [],
+    });
+  });
+
+  it('ignores notes, missingInformation and evidence order', () => {
+    const to = base();
+    to.geographicalSpread = { ...to.geographicalSpread, note: 'Another note' };
+    to.missingInformation = [];
+    const from = base();
+    from.description = { ...from.description, evidenceIds: ['E1', 'E2'] };
+    to.description = { ...to.description, evidenceIds: ['E2', 'E1'] };
+    expect(diffReports(from, to)).toEqual([]);
+  });
+
+  it('array order is a value change', () => {
+    const to = base();
+    to.geographicalSpread = { ...to.geographicalSpread, value: ['FR', 'DE'] };
+    expect(diffReports(base(), to).map((c) => c.key)).toEqual(['geographicalSpread']);
+  });
+
+  it('sameValue ignores object key order', () => {
+    expect(sameValue({ a: 1, b: [1, { c: 2, d: 3 }] }, { b: [1, { d: 3, c: 2 }], a: 1 })).toBe(true);
+    expect(sameValue(null, undefined)).toBe(true);
+    expect(sameValue(false, null)).toBe(false);
+  });
+});
+
+describe('defaultComparePair', () => {
+  it('previous vs latest', () => {
+    expect(defaultComparePair(['v1', 'v2', 'v3'])).toEqual({ from: 'v2', to: 'v3' });
+    expect(defaultComparePair(['v1'])).toEqual({ from: 'v1', to: 'v1' });
+    expect(defaultComparePair([])).toBeNull();
+  });
+});
+
+const h = (c: string) => c.repeat(64);
+const version = (versionId: string, over: Partial<ReportVersion>): ReportVersion => ({
+  versionId,
+  kind: 'initial',
+  body: base(),
+  status: 'draft',
+  draftedBy: 'rovo-agent',
+  createdAt: '2026-12-10T10:00:00.000Z',
+  prevHash: null,
+  ...over,
+});
+
+describe('approvedChain', () => {
+  const v1 = version('v1', { status: 'changes-requested' });
+  const v3 = version('v3', { status: 'approved', hash: h('a'), prevHash: null });
+  const v4 = version('v4', { status: 'draft' });
+  const v5 = version('v5', { status: 'approved', hash: h('b'), prevHash: h('a') });
+
+  it('links approved versions in order and skips the others', () => {
+    const chain = approvedChain([v1, v3, v4, v5]);
+    expect(chain.broken).toBe(false);
+    expect(chain.links.map((l) => l.versionId)).toEqual(['v3', 'v5']);
+    expect(chainSummary(chain)).toBe('Approved chain: v3 (aaaaaaaaaaaa) → v5 (bbbbbbbbbbbb)');
+  });
+
+  it('a prevHash that does not match the previous approved hash breaks the chain', () => {
+    const tampered = { ...v5, prevHash: h('c') };
+    const chain = approvedChain([v3, tampered]);
+    expect(chain.broken).toBe(true);
+    expect(chain.links.map((l) => l.linked)).toEqual([true, false]);
+    expect(chainSummary(chain)).toBe('Approved chain: v3 (aaaaaaaaaaaa) → v5 (bbbbbbbbbbbb) ✗ — chain broken');
+  });
+
+  it('the first approved version must have prevHash null, and a hash', () => {
+    expect(approvedChain([{ ...v3, prevHash: h('f') }]).broken).toBe(true);
+    expect(approvedChain([{ ...v3, hash: undefined }]).broken).toBe(true);
+  });
+
+  it('no approved version', () => {
+    expect(approvedChain([v1, v4])).toEqual({ links: [], broken: false });
+    expect(chainSummary(approvedChain([]))).toBe('Approved chain: no approved version yet');
+  });
+
+  it('shortHash is 12 characters', () => {
+    expect(shortHash('ca320e75fb4a0011223344')).toBe('ca320e75fb4a');
+    expect(shortHash(null)).toBe('—');
+  });
+});

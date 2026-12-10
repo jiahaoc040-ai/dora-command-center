@@ -11,6 +11,7 @@ import type {
   ReportResult,
   Section,
   VerifyResult,
+  HistoryResult,
   IncidentInfo,
   RunbookLink,
 } from '../shared/types';
@@ -653,6 +654,24 @@ resolver.define('requestReportChanges', async ({ payload, context }): Promise<Ap
     const updated = requestChangesVersion(version, reviewer, reason as string, new Date().toISOString());
     await putReportVersion(issueKey, updated);
     return { ok: true, value: updated, people: await displayNames(reportPeople(updated)) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+/** Version history: every report version of the case, read from KVS in version order. */
+resolver.define('getReportHistory', async ({ context }): Promise<HistoryResult> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  try {
+    const c = await getRegulatoryCase(issueKey);
+    if (!c.ok) return c;
+    const ids = c.value?.reportVersionIds ?? [];
+    const versions = await Promise.all(ids.map((id) => getReportVersion(issueKey, id)));
+    const missing = ids.filter((_, i) => !versions[i]);
+    if (missing.length) return { ok: false, error: `Report versions missing from storage: ${missing.join(', ')}` };
+    const all = versions as ReportVersion[];
+    return { ok: true, value: all, people: await displayNames(all.flatMap(reportPeople)) };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

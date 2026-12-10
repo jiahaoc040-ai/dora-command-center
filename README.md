@@ -15,8 +15,8 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
      A deadline that has passed while its report is not approved shows a red
      "Overdue by Xh Ym"; an approved report shows "Approved" or "Approved late".
 - **Load NovaBank demo scenario** (no-case state; one demo per project, KVS `demo:{projectKey}`):
-  creates in the current project the NBOPS-1 incident (type Incident, else the first non-subtask
-  type; priority Highest from `GET /rest/api/3/priority`, and if the priority field is not on the
+  creates in the current project the NBOPS-1 incident (type Incident matched on `untranslatedName`,
+  then `name`, so a translated UI such as 事件 still finds it; else the first non-subtask type; priority Highest from `GET /rest/api/3/priority`, and if the priority field is not on the
   create screen the incident is created again without it, with a warning), PAY-1/2/3 linked with
   "Relates" (their "NBOPS-1" is replaced with the new incident key by `PUT /rest/api/3/issue/{key}`;
   a failure is a warning; PAY-1 and PAY-2 moved to a Done-category status when the
@@ -25,7 +25,9 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   from the load time (outage start -108 min, alert -105, DB pool exhausted -95, declared major -80,
   rollback/recovery -10). If Confluence answers, the user can pick a space for the three pages
   (Runbook: payment-gateway Degradation, Service Overview: SEPA Instant Payments, ICT Incident
-  Classification Policy (DORA)); otherwise pages are skipped and the reason is shown. It then opens
+  Classification Policy (DORA)); a page whose title already exists in the space is reused as it is
+  (not overwritten) and shown as "Reused existing page: {title}"; otherwise pages are skipped and
+  the reason is shown. It then opens
   the case (awareness = alert, classified = declared major, so the initial deadline is about 2h40m
   away), collects evidence once, and links to the incident. If a demo incident already exists in
   the project, the panel links to it instead; if Jira answers 404 for it (deleted), the demo can be
@@ -87,6 +89,16 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
     approver, time) with **Verify integrity**: re-reads the version from KVS, recomputes the
     hash, checks prevHash against the previous approved version, and on a mismatch names the
     changed parts (per-part hashes recorded at approval).
+
+- **Version history** under the report, collapsed as "Show history (n)" (loaded on demand by
+  `getReportHistory`): every version with kind, status, how it was drafted (Rovo + requester or
+  skeleton + trigger) and when; changes-requested versions with reviewer and reason; approved
+  versions with approver, hash and prevHash (first 12 characters). One line summarises the
+  approved chain ("Approved chain: v3 (ca320e75fb4a) → v5 (…)", red when a prevHash does not
+  match the previous approved hash; recomputing hashes stays with Verify integrity). **Compare**
+  two versions (default: previous vs latest) field by field over 2.1-2.10: value changes, status
+  changes and evidence ids added / removed, changed fields only ("No field changes" otherwise).
+  Pure logic in `src/domain/diff.ts`.
 
 ### Rovo: DORA Reporting Officer
 

@@ -61,6 +61,11 @@ export type ApproveResult =
 
 export type VerifyResult = Section<VerifyOutcome>;
 
+/** getReportHistory: every version of the case in version order, with names for their people. */
+export type HistoryResult =
+  | { ok: true; value: ReportVersion[]; people: Record<string, string> }
+  | { ok: false; error: string };
+
 /** getDemoOptions: where the demo would be created and whether Confluence pages can be added. */
 export type DemoOptions = Section<{
   projectKey: string;

@@ -28,6 +28,7 @@ import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
 import { REPORT_FIELDS, statusCounts } from '../domain/reportFields';
 import { FOUR_EYES_MESSAGE, LATE_REASON_MIN } from '../domain/approval';
+import { approvedChain, chainSummary, defaultComparePair, diffReports, shortHash } from '../domain/diff';
 import { DEFAULT_TIME_ZONE, formatDualIso, formatDualTime, utcFromDateAndTime } from '../domain/time';
 import type {
   CaseResult,
@@ -39,6 +40,7 @@ import type {
   EvidenceSource,
   IncidentInfo,
   FieldStatus,
+  HistoryResult,
   PanelData,
   RegulatoryCase,
   ReportField,
@@ -966,6 +968,146 @@ const ReportSection = ({
   );
 };
 
+/** Compare: fields 2.1-2.10 that changed between two versions (value, status, evidence ids). */
+const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
+  const fmt = useFmt();
+  const ids = versions.map((v) => v.versionId);
+  const [pair, setPair] = useState(() => defaultComparePair(ids));
+  if (!pair) return null;
+  const from = versions.find((v) => v.versionId === pair.from);
+  const to = versions.find((v) => v.versionId === pair.to);
+  const options = ids.map((id) => ({ label: id, value: id }));
+  const changes = from && to ? diffReports(from.body, to.body) : [];
+  const valueText = (key: string, v: unknown) => fieldValueText(key, v as ReportField<unknown>['value'], fmt);
+
+  return (
+    <Stack space="space.100">
+      <Inline space="space.100" alignBlock="center">
+        <Strong>Compare</Strong>
+        <Select
+          id="compare-from"
+          options={options}
+          value={{ label: pair.from, value: pair.from }}
+          onChange={(o: { value?: string } | null) => o?.value && setPair({ ...pair, from: o.value })}
+        />
+        <Text>→</Text>
+        <Select
+          id="compare-to"
+          options={options}
+          value={{ label: pair.to, value: pair.to }}
+          onChange={(o: { value?: string } | null) => o?.value && setPair({ ...pair, to: o.value })}
+        />
+      </Inline>
+      {changes.length === 0 ? <Text>No field changes</Text> : null}
+      {changes.map((c) => (
+        <Stack key={c.key} space="space.025">
+          <Strong>
+            {c.annex} {c.label}
+          </Strong>
+          {c.value ? (
+            <Text>
+              Value: {valueText(c.key, c.value.from)} → {valueText(c.key, c.value.to)}
+            </Text>
+          ) : null}
+          {c.status ? (
+            <Inline space="space.050" alignBlock="center">
+              <Text>Status:</Text>
+              <Lozenge appearance={FIELD_STATUS_APPEARANCE[c.status.from]}>{c.status.from}</Lozenge>
+              <Text>→</Text>
+              <Lozenge appearance={FIELD_STATUS_APPEARANCE[c.status.to]}>{c.status.to}</Lozenge>
+            </Inline>
+          ) : null}
+          {c.evidenceAdded.length || c.evidenceRemoved.length ? (
+            <Text>
+              Evidence: {[...c.evidenceAdded.map((id) => `+${id}`), ...c.evidenceRemoved.map((id) => `−${id}`)].join(' ')}
+            </Text>
+          ) : null}
+        </Stack>
+      ))}
+    </Stack>
+  );
+};
+
+/**
+ * Version history (collapsed by default): every version with how it was
+ * drafted and reviewed, the approved hash chain, and Compare.
+ */
+const VersionHistory = ({ count }: { count: number }) => {
+  const fmt = useFmt();
+  const name = useName();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState<HistoryResult | null>(null);
+
+  const show = async () => {
+    setOpen(true);
+    if (history?.ok) return;
+    setBusy(true);
+    try {
+      setHistory((await invoke<HistoryResult>('getReportHistory')) as HistoryResult);
+    } catch (e) {
+      setHistory({ ok: false, error: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <Button appearance="subtle" onClick={show}>
+        Show history ({count})
+      </Button>
+    );
+  }
+  const who = (id: string | undefined) => (id && history?.ok ? (history.people[id] ?? name(id)) : name(id));
+  const chain = history?.ok ? approvedChain(history.value) : null;
+
+  return (
+    <Stack space="space.150">
+      <Inline space="space.100" alignBlock="center">
+        <Strong>Version history</Strong>
+        <Button appearance="subtle" onClick={() => setOpen(false)}>
+          Hide history
+        </Button>
+        {busy ? <Spinner size="small" label="Loading history" /> : null}
+      </Inline>
+      {history && !history.ok ? <Text>Could not load the history: {history.error}</Text> : null}
+      {chain ? (
+        <Text color={chain.broken ? 'color.text.danger' : undefined}>{chainSummary(chain)}</Text>
+      ) : null}
+      {history?.ok
+        ? [...history.value].reverse().map((v) => (
+            <Stack key={v.versionId} space="space.025">
+              <Inline space="space.100" alignBlock="center">
+                <Strong>{v.versionId}</Strong>
+                <Text>{v.kind}</Text>
+                <Lozenge appearance={REPORT_STATUS_APPEARANCE[v.status]}>{v.status}</Lozenge>
+                <Text>
+                  {v.draftedBy === 'rovo-agent'
+                    ? `Rovo, requested by ${who(v.requestedBy ?? v.createdBy)}`
+                    : `Skeleton, triggered by ${who(v.createdBy)}`}{' '}
+                  · {fmt(v.createdAt)}
+                </Text>
+              </Inline>
+              {v.status === 'changes-requested' && v.review ? (
+                <Text>
+                  Changes requested by {who(v.review.reviewer)} at {fmt(v.review.reviewedAt)}: {v.review.reason}
+                </Text>
+              ) : null}
+              {v.status === 'approved' ? (
+                <Text>
+                  Approved by {who(v.approvedBy)} at {fmt(v.approvedAt)} · hash {shortHash(v.hash)} · prev{' '}
+                  {v.prevHash ? shortHash(v.prevHash) : 'none'}
+                </Text>
+              ) : null}
+            </Stack>
+          ))
+        : null}
+      {history?.ok && history.value.length > 1 ? <VersionCompare versions={history.value} /> : null}
+    </Stack>
+  );
+};
+
 const Runbooks = ({ runbooks }: { runbooks: RunbookLink[] }) =>
   runbooks.length === 0 ? (
     <Text>No pages with "Runbook" in the title in the configured space.</Text>
@@ -1008,6 +1150,12 @@ const App = () => {
   const initialDeadline = regulatoryCase.ok && regulatoryCase.value ? initialDeadlineOf(regulatoryCase.value) : null;
   const approvalWouldBeLate =
     !!initialDeadline && !(approvedReport.ok && approvedReport.value) && now.getTime() > initialDeadline.getTime();
+  // Versions in the case, plus the latest report when it was saved after the case was read (Rovo draft + Reload).
+  const caseVersionIds = regulatoryCase.ok ? (regulatoryCase.value?.reportVersionIds ?? []) : [];
+  const versionCount =
+    report.ok && report.value && !caseVersionIds.includes(report.value.versionId)
+      ? caseVersionIds.length + 1
+      : caseVersionIds.length;
   const addPeople = (prev: PanelData, more?: Record<string, string>): PanelData =>
     more ? { ...prev, people: { ...prev.people, ...more } } : prev;
   return (
@@ -1089,6 +1237,12 @@ const App = () => {
               ) : (
                 <ErrorBox title="Could not read the report" error={report.error} />
               )}
+              {versionCount > 0 ? (
+                <VersionHistory
+                  key={report.ok && report.value ? `${report.value.versionId}:${report.value.status}` : 'none'}
+                  count={versionCount}
+                />
+              ) : null}
             </>
           ) : null}
         </>
