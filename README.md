@@ -15,15 +15,19 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
      A deadline that has passed while its report is not approved shows a red
      "Overdue by Xh Ym"; an approved report shows "Approved" or "Approved late".
 - **Load NovaBank demo scenario** (no-case state; one demo per project, KVS `demo:{projectKey}`):
-  creates in the current project an incident (type Incident, else the first non-subtask type),
-  three related issues linked with "Relates", and four timeline comments whose `HH:MM UTC`
-  times are relative to now (alert -105 min, DB pool exhausted -95, declared major -80, rollback
-  done -10). If Confluence answers, the user can pick a space for three pages (Runbook, Service
-  Overview, ICT Incident Classification Policy); otherwise pages are skipped and the reason is
-  shown. It then opens the case (awareness = alert, classified = declared major, so the initial
-  deadline is about 2h40m away), collects evidence once, and links to the incident. If a demo
-  incident already exists in the project, the panel links to it instead. The chosen space is
-  stored on the case (`runbookSpaceKey`) and wins over `RUNBOOK_SPACE_KEY`.
+  creates in the current project the NBOPS-1 incident (type Incident, else the first non-subtask
+  type), PAY-1/2/3 linked with "Relates" (PAY-1 and PAY-2 moved to a Done-category status when the
+  workflow offers a transition, otherwise a warning; PAY-3 stays), and the four timeline comments.
+  Texts are the NovaBank originals (`src/domain/demoScenario.ts`); every `HH:MM UTC` is generated
+  from the load time (outage start -108 min, alert -105, DB pool exhausted -95, declared major -80,
+  rollback/recovery -10). If Confluence answers, the user can pick a space for the three pages
+  (Runbook: payment-gateway Degradation, Service Overview: SEPA Instant Payments, ICT Incident
+  Classification Policy (DORA)); otherwise pages are skipped and the reason is shown. It then opens
+  the case (awareness = alert, classified = declared major, so the initial deadline is about 2h40m
+  away), collects evidence once, and links to the incident. If a demo incident already exists in
+  the project, the panel links to it instead; if Jira answers 404 for it (deleted), the demo can be
+  loaded again. The chosen space is stored on the case (`runbookSpaceKey`) and wins over
+  `RUNBOOK_SPACE_KEY`.
 - the pages in one Confluence space whose title contains "Runbook"
 - once classified as major, the **Evidence registry** (KVS key `evidence:{issueKey}`):
   **Collect evidence** snapshots the incident (summary + description), each comment,
