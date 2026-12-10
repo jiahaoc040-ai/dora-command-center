@@ -10,6 +10,8 @@ import { getCaseContext, saveReportDraft } from './actions';
 const store = new Map<string, unknown>();
 let browsable = new Set<string>();
 let kvsFails = false;
+/** GET /rest/api/3/myself as the user: an accountId, an HTTP status, or a thrown error (no user token). */
+let myself: { accountId: string } | { status: number } | 'throw' = 'throw';
 
 vi.mock('@forge/kvs', () => ({
   kvs: {
@@ -38,8 +40,16 @@ vi.mock('@forge/api', () => {
     const id = issueIds[key];
     return { ok: Boolean(id), status: id ? 200 : 404, json: async () => ({ id, key }) };
   };
+  const asUserRequestJira = async (r: { value: string }) => {
+    if (r.value !== '/rest/api/3/myself') throw new Error(`unexpected asUser call ${r.value}`);
+    if (myself === 'throw') throw new Error('asUser is not available in this module');
+    const m = myself;
+    return 'accountId' in m
+      ? { ok: true, status: 200, json: async () => ({ accountId: m.accountId, displayName: 'Me' }) }
+      : { ok: false, status: m.status, json: async () => ({}) };
+  };
   return {
-    default: { asApp: () => ({ requestJira }) },
+    default: { asApp: () => ({ requestJira }), asUser: () => ({ requestJira: asUserRequestJira }) },
     route,
     authorize: () => ({
       onJira: async (checks: Array<{ issues: string[] }>) => [
@@ -98,6 +108,7 @@ beforeEach(() => {
   store.clear();
   browsable = new Set();
   kvsFails = false;
+  myself = 'throw';
   store.set('case:NBOPS-1', classifiedCase);
   store.set('evidence:NBOPS-1', evidence);
 });
@@ -175,27 +186,21 @@ describe('save-report-draft', () => {
     });
   });
 
-  it('requestedBy comes from the context, never from the input', async () => {
-    const r = await saveReportDraft(inContext({ reportJson: example, requestedBy: 'acc-forged' }), fnContext('acc-9'));
-    expect(r.ok).toBe(true);
-    expect((store.get('report:NBOPS-1:v1') as { requestedBy: string }).requestedBy).toBe('acc-9');
-  });
-
-  it('USER_UNKNOWN without context.principal.accountId, and logs which check failed', async () => {
+  it('USER_UNKNOWN when /myself fails and the context has no accountId; logs keys and source', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const payload = inContext({ reportJson: example });
-    // Neither a missing context, a context without principal, nor an accountId anywhere else counts.
-    for (const ctx of [undefined, {}, { accountId: 'acc-9' }, { principal: {} }, { principal: { accountId: '' } }]) {
+    for (const ctx of [undefined, {}, { principal: {} }, { principal: { accountId: '' } }]) {
       expect(await saveReportDraft(payload, ctx as never)).toMatchObject({ ok: false, errorCode: 'USER_UNKNOWN' });
     }
-    expect(
-      await saveReportDraft({ ...payload, context: { ...payload.context, accountId: 'acc-9' } }, {} as never),
-    ).toMatchObject({ errorCode: 'USER_UNKNOWN' });
-    expect(log).toHaveBeenCalledWith('save-report-draft: USER_UNKNOWN (no context.principal.accountId)');
+    const lines = log.mock.calls.map((c) => String(c[0]));
+    expect(lines).toContain('save-report-draft: context keys=[principal{accountId}] payload.context keys=[jira{issueKey,url}]');
+    expect(lines).toContain(
+      'save-report-draft: caller source=none (myself failed: asUser is not available in this module; no accountId in context)',
+    );
+    expect(lines.join('\n')).not.toContain('NBOPS-1');
     expect(store.has('report:NBOPS-1:v1')).toBe(false);
     log.mockRestore();
   });
-
   it('FORBIDDEN only for a permission failure on an input issueKey', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const r = await saveReportDraft({ issueKey: 'SECRET-1', reportJson: example }, fnContext('acc-9'));
@@ -218,3 +223,54 @@ describe('save-report-draft', () => {
     expect(await saveReportDraft(payload, fnContext('acc-9'))).toMatchObject({ ok: true, versionId: 'v1' });
   });
 });
+
+describe('caller identity', () => {
+  const forged = (extra: Record<string, unknown> = {}) => ({
+    reportJson: example,
+    accountId: 'acc-forged',
+    requestedBy: 'acc-forged',
+    principal: { accountId: 'acc-forged' },
+    context: {
+      accountId: 'acc-forged',
+      principal: { accountId: 'acc-forged' },
+      jira: { issueKey: 'NBOPS-1', url: 'https://novabank.atlassian.net/browse/NBOPS-1' },
+    },
+    ...extra,
+  });
+  const requestedBy = () => (store.get('report:NBOPS-1:v1') as { requestedBy: string }).requestedBy;
+  let log: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+
+  it('/myself is the primary source, even when the context has another id', async () => {
+    myself = { accountId: 'acc-me' };
+    expect(await saveReportDraft(forged(), fnContext('acc-context'))).toMatchObject({ ok: true });
+    expect(requestedBy()).toBe('acc-me');
+    expect(log).toHaveBeenCalledWith('save-report-draft: caller source=myself');
+  });
+
+  it('falls back to context.principal.accountId when /myself fails', async () => {
+    myself = { status: 401 };
+    expect(await saveReportDraft(forged(), fnContext('acc-context'))).toMatchObject({ ok: true });
+    expect(requestedBy()).toBe('acc-context');
+    expect(log).toHaveBeenCalledWith('save-report-draft: caller source=context.principal (myself failed: HTTP 401)');
+  });
+
+  it('then context.accountId (second argument) when /myself throws', async () => {
+    expect(await saveReportDraft(forged(), { accountId: 'acc-legacy' } as never)).toMatchObject({ ok: true });
+    expect(requestedBy()).toBe('acc-legacy');
+    expect(log).toHaveBeenCalledWith(
+      'save-report-draft: caller source=context.accountId (myself failed: asUser is not available in this module)',
+    );
+  });
+
+  it('accountIds in the inputs or payload.context are always ignored', async () => {
+    expect(await saveReportDraft(forged(), {} as never)).toMatchObject({ ok: false, errorCode: 'USER_UNKNOWN' });
+    expect(store.has('report:NBOPS-1:v1')).toBe(false);
+    myself = { accountId: 'acc-me' };
+    await saveReportDraft(forged(), {} as never);
+    expect(requestedBy()).toBe('acc-me');
+  });
+});
+

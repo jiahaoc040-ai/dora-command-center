@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCaseContext, callerAccountId, resolveIssueKey } from './agentContext';
+import { buildCaseContext, contextAccountId, keyTree, resolveIssueKey } from './agentContext';
 import type { EvidenceRecord } from './evidence';
 import { classifyAsMajor, openCase } from './regulatoryCase';
 
@@ -92,12 +92,28 @@ describe('buildCaseContext', () => {
   });
 });
 
-describe('callerAccountId', () => {
-  it('reads context.principal.accountId only', () => {
-    expect(callerAccountId({ installContext: 'ari', principal: { accountId: 'acc-1' } })).toBe('acc-1');
-    expect(callerAccountId({ accountId: 'acc-1' })).toBeNull();
-    expect(callerAccountId({ principal: { accountId: '  ' } })).toBeNull();
-    expect(callerAccountId(undefined)).toBeNull();
+describe('contextAccountId', () => {
+  it('principal.accountId first, then accountId', () => {
+    expect(contextAccountId({ installContext: 'ari', principal: { accountId: 'acc-1' }, accountId: 'acc-2' })).toEqual({
+      accountId: 'acc-1',
+      source: 'context.principal',
+    });
+    expect(contextAccountId({ accountId: 'acc-2' })).toEqual({ accountId: 'acc-2', source: 'context.accountId' });
+  });
+
+  it('null without a usable id', () => {
+    expect(contextAccountId({ principal: { accountId: '  ' } })).toBeNull();
+    expect(contextAccountId({ principal: {} })).toBeNull();
+    expect(contextAccountId(undefined)).toBeNull();
   });
 });
 
+describe('keyTree', () => {
+  it('lists key names two levels deep, never values', () => {
+    const t = keyTree({ installContext: 'ari:secret', principal: { accountId: 'acc-1' }, jira: { a: { deep: 1 }, b: [1] } });
+    expect(t).toBe('installContext,principal{accountId},jira{a,b}');
+    expect(t).not.toContain('acc-1');
+    expect(keyTree(undefined)).toBe('');
+    expect(keyTree([1, 2])).toBe('');
+  });
+});

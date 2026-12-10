@@ -13,14 +13,16 @@
  * action inputs come from the model and must not be trusted for authorization.
  */
 import api, { authorize, route } from '@forge/api';
-import { actionError, buildCaseContext, callerAccountId, resolveIssueKey, type ActionError } from '../domain/agentContext';
+import { actionError, buildCaseContext, resolveIssueKey, type ActionError } from '../domain/agentContext';
+import { resolveCaller } from './caller';
 import { statusCounts, validateReportDraft } from '../domain/report';
 import { panelState } from '../domain/regulatoryCase';
 import { getEvidence, getRegulatoryCase, saveReportVersion } from '../storage';
 
-/** Forge function context (Function arguments reference): the caller is principal.accountId. */
+/** Forge function context (second handler argument); the caller is resolved by resolveCaller. */
 interface ActionContext {
   principal?: { accountId?: string };
+  accountId?: string;
 }
 
 /** BROWSE_PROJECTS on the issue for the invoking user (Authorize API, via the Jira bulk permissions API). */
@@ -71,13 +73,14 @@ export async function getCaseContext(payload: unknown, _context?: ActionContext)
 
 export async function saveReportDraft(payload: unknown, context?: ActionContext) {
   try {
-    // requestedBy comes from the function context only (context.principal.accountId);
-    // the four-eyes rule depends on it, so an unknown caller fails closed.
-    const requestedBy = callerAccountId(context);
-    if (!requestedBy) {
-      console.log('save-report-draft: USER_UNKNOWN (no context.principal.accountId)');
+    // requestedBy: /myself as the user, then the function context; never the payload.
+    // The four-eyes rule depends on it, so an unknown caller fails closed.
+    const caller = await resolveCaller('save-report-draft', payload, context);
+    if (!caller) {
+      console.log('save-report-draft: USER_UNKNOWN');
       return actionError('USER_UNKNOWN', 'The user calling this action could not be identified, so the draft was not saved.');
     }
+    const requestedBy = caller.accountId;
     const target = await issueFor('save-report-draft', payload);
     if ('ok' in target) return target;
     const { issueKey } = target;

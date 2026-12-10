@@ -32,15 +32,36 @@ export function resolveIssueKey(payload: unknown): { issueKey: string; source: I
   return null;
 }
 
+export type CallerSource = 'myself' | 'context.principal' | 'context.accountId';
+
 /**
- * The invoking user of a Forge function, per the Function arguments reference:
- * handlers are called as (payload, context) and context.principal.accountId is
- * the user who interacted with the module. Nothing in the payload (LLM inputs
- * or payload.context) is used for identity.
+ * Account id from the function context (the handler's second argument):
+ * context.principal.accountId (Function arguments reference), then
+ * context.accountId (Rovo action reference: "The context contains the user's
+ * accountId"). Never the payload: inputs and payload.context can be shaped by
+ * the model.
  */
-export function callerAccountId(context: unknown): string | null {
-  const id = (context as { principal?: { accountId?: unknown } } | null | undefined)?.principal?.accountId;
-  return typeof id === 'string' && id.trim() !== '' ? id : null;
+export function contextAccountId(context: unknown): { accountId: string; source: CallerSource } | null {
+  const c = (context ?? {}) as { principal?: { accountId?: unknown }; accountId?: unknown };
+  const ok = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+  if (ok(c.principal?.accountId)) return { accountId: c.principal.accountId, source: 'context.principal' };
+  if (ok(c.accountId)) return { accountId: c.accountId, source: 'context.accountId' };
+  return null;
+}
+
+/**
+ * Key names only (no values), two levels deep, for diagnostics:
+ * { a: { b: 1, c: 2 }, d: 3 } -> "a{b,c},d".
+ */
+export function keyTree(value: unknown, depth = 2): string {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return '';
+  return Object.keys(value as Record<string, unknown>)
+    .map((k) => {
+      const child = (value as Record<string, unknown>)[k];
+      const inner = depth > 1 ? keyTree(child, depth - 1) : '';
+      return inner ? `${k}{${inner}}` : k;
+    })
+    .join(',');
 }
 
 export type ActionErrorCode =

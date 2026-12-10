@@ -75,6 +75,10 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   are added to `missingInformation`. Saved under `report:{issueKey}:{versionId}` (v1, v2...) and
   appended to `case.reportVersionIds` in one KVS transaction. Errors come back as
   `{ ok: false, errorCode: 'SCHEMA_INVALID', errors }` for the agent to fix.
+- The caller (`requestedBy`) is `GET /rest/api/3/myself` as the user, then the function
+  context's `principal.accountId` / `accountId`; never the payload. Without one the action returns
+  `USER_UNKNOWN`. Until the demo, each call logs the key names of the context and of
+  `payload.context` and the source used (`caller source=myself`).
 - The issue comes from the Rovo invocation context. An `issueKey` input is only a fallback and
   is checked with the Authorize API (`BROWSE_PROJECTS`) before use.
 - Prompt: `rovo/prompts/dora-reporting-officer.txt`. Skill: `skills/dora-report-skill`
