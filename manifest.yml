@@ -20,13 +20,9 @@ permissions:
     # GET /wiki/rest/api/search?cql=...          (Confluence REST v1: Classic scope search:confluence)
     - search:confluence
 app:
-  # Placeholder. `forge register` replaces it with a real app ID.
-  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  id: ari:cloud:ecosystem::app/235e451f-e1d0-4809-af50-0d18f0c31824
   runtime:
     name: nodejs24.x
-  # Multiple-app compatibility: Jira is required (the panel lives there and it owns
-  # install/uninstall, storage and data residency); Confluence is optional and is
-  # connected afterwards with `forge install -p confluence`.
   compatibility:
     jira:
       required: true
