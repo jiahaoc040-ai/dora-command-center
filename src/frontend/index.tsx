@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
+  Button,
+  Checkbox,
   Heading,
   Inline,
+  Label,
   Link,
   List,
   ListItem,
@@ -11,11 +14,14 @@ import ForgeReconciler, {
   Stack,
   Strong,
   Text,
+  TextArea,
+  Textfield,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { computeDeadlines, formatRemaining, msRemaining } from '../domain/deadlines';
 import { parseJiraDateTime } from '../domain/jiraDate';
-import type { IncidentInfo, PanelData, RunbookLink } from '../shared/types';
+import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
+import type { CaseResult, IncidentInfo, PanelData, RegulatoryCase, RunbookLink } from '../shared/types';
 
 const fmtUtc = (d: Date) => `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
@@ -42,35 +48,161 @@ const Countdown = ({ label, deadline, now, note }: { label: string; deadline: Da
   );
 };
 
-const Deadlines = ({ incident, now }: { incident: IncidentInfo; now: Date }) => {
-  // Spike assumption: awareness = issue creation time. Real flow needs an explicit field.
-  const awarenessAt = parseJiraDateTime(incident.created);
-  const classifiedMajorAt = parseJiraDateTime(incident.majorClassifiedAt);
-
-  if (!awarenessAt) {
-    return <SectionMessage appearance="error"><Text>Cannot parse created: {incident.created}</Text></SectionMessage>;
-  }
-  if (!incident.majorClassifiedFieldId) {
+const Deadlines = ({ regulatoryCase, now }: { regulatoryCase: RegulatoryCase; now: Date }) => {
+  const awarenessAt = parseJiraDateTime(regulatoryCase.awarenessAt);
+  const classifiedMajorAt = parseJiraDateTime(regulatoryCase.classifiedMajorAt);
+  if (!awarenessAt || !classifiedMajorAt) {
     return (
-      <SectionMessage appearance="warning">
-        <Text>No field named "Major classified at" on this issue. Add a Date Time custom field with that name to the screen.</Text>
+      <SectionMessage appearance="error">
+        <Text>
+          Cannot parse case timestamps: awarenessAt={regulatoryCase.awarenessAt},
+          classifiedMajorAt={regulatoryCase.classifiedMajorAt ?? 'not set'}
+        </Text>
       </SectionMessage>
     );
   }
-  if (!classifiedMajorAt) {
-    return (
-      <SectionMessage appearance="information">
-        <Text>Not classified as major yet ("Major classified at" is empty). No DORA clock running.</Text>
-      </SectionMessage>
-    );
-  }
-
   const r = computeDeadlines({ awarenessAt, classifiedMajorAt });
   return (
     <Stack space="space.100">
       <Countdown label="Initial" deadline={r.initialDeadline} now={now} note={r.initialBoundBy} />
       <Countdown label="Intermediate" deadline={r.intermediateDeadline} now={now} note={r.intermediateBasis} />
       <Countdown label="Final" deadline={r.finalDeadline} now={now} note={r.finalBasis} />
+    </Stack>
+  );
+};
+
+const criterionLabel = (id: MajorCriterionId): string =>
+  MAJOR_CRITERIA.find((c) => c.id === id)?.label ?? id;
+
+/**
+ * Panel state machine:
+ *   no case -> confirm awarenessAt -> Open regulatory case
+ *   open, unclassified -> criteria + rationale -> Classify as major
+ *   classified -> deadlines + classification record
+ */
+const RegulatoryCaseSection = ({
+  incident,
+  regulatoryCase,
+  now,
+  onCaseChange,
+}: {
+  incident: IncidentInfo;
+  regulatoryCase: RegulatoryCase | null;
+  now: Date;
+  onCaseChange: (regulatoryCase: RegulatoryCase) => void;
+}) => {
+  const state = panelState(regulatoryCase);
+  const [awarenessInput, setAwarenessInput] = useState<string | null>(null);
+  const [criteria, setCriteria] = useState<MajorCriterionId[]>([]);
+  const [rationale, setRationale] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Default awareness to the issue creation time, shown as editable ISO UTC.
+  const defaultAwareness = parseJiraDateTime(incident.created)?.toISOString() ?? incident.created;
+  const awarenessValue = awarenessInput ?? defaultAwareness;
+
+  const run = async (call: () => Promise<CaseResult>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await call();
+      if (result.ok) {
+        onCaseChange(result.value);
+      } else {
+        setError(result.error);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleCriterion = (id: MajorCriterionId, checked: boolean) =>
+    setCriteria((prev) => (checked ? [...prev, id] : prev.filter((c) => c !== id)));
+
+  return (
+    <Stack space="space.150">
+      {error ? (
+        <SectionMessage appearance="error">
+          <Text>{error}</Text>
+        </SectionMessage>
+      ) : null}
+
+      {state === 'no-case' ? (
+        <Stack space="space.100">
+          <Text>No regulatory case has been opened for this incident yet.</Text>
+          <Label labelFor="awareness-at">Awareness time (UTC, ISO 8601)</Label>
+          <Textfield
+            id="awareness-at"
+            name="awarenessAt"
+            value={awarenessValue}
+            onChange={(e) => setAwarenessInput(String(e.target.value ?? ''))}
+          />
+          <Button
+            appearance="primary"
+            isDisabled={busy}
+            onClick={() =>
+              run(() => invoke<CaseResult>('openRegulatoryCase', { awarenessAt: awarenessValue }) as Promise<CaseResult>)
+            }
+          >
+            Open regulatory case
+          </Button>
+        </Stack>
+      ) : null}
+
+      {state === 'open' && regulatoryCase ? (
+        <Stack space="space.100">
+          <Text>
+            Case {regulatoryCase.entityIncidentCode} opened. Awareness:{' '}
+            {fmtUtc(new Date(regulatoryCase.awarenessAt))}. Not classified as major yet.
+          </Text>
+          <Text>Select the DORA major-incident criteria that apply:</Text>
+          {MAJOR_CRITERIA.map((criterion) => (
+            <Checkbox
+              key={criterion.id}
+              label={criterion.label}
+              value={criterion.id}
+              isChecked={criteria.includes(criterion.id)}
+              onChange={(e) => toggleCriterion(criterion.id, e.target.checked === true)}
+            />
+          ))}
+          <Label labelFor="classification-rationale">Rationale</Label>
+          <TextArea
+            id="classification-rationale"
+            name="rationale"
+            value={rationale}
+            placeholder="Why is this a major ICT-related incident?"
+            onChange={(e) => setRationale(String(e.target.value ?? ''))}
+          />
+          <Button
+            appearance="primary"
+            isDisabled={busy || criteria.length === 0 || rationale.trim() === ''}
+            onClick={() =>
+              run(() => invoke<CaseResult>('classifyAsMajor', { criteria, rationale }) as Promise<CaseResult>)
+            }
+          >
+            Classify as major
+          </Button>
+        </Stack>
+      ) : null}
+
+      {state === 'classified' && regulatoryCase?.classification ? (
+        <Stack space="space.100">
+          <Text>
+            Case {regulatoryCase.entityIncidentCode} classified as major at{' '}
+            {fmtUtc(new Date(regulatoryCase.classification.decidedAt))} by{' '}
+            {regulatoryCase.classification.decidedBy}.
+          </Text>
+          <Text>
+            Criteria: {regulatoryCase.classification.criteria.map(criterionLabel).join('; ')}
+          </Text>
+          <Text>Rationale: {regulatoryCase.classification.rationale}</Text>
+          <Heading size="small">DORA deadlines</Heading>
+          <Deadlines regulatoryCase={regulatoryCase} now={now} />
+        </Stack>
+      ) : null}
     </Stack>
   );
 };
@@ -111,7 +243,7 @@ const App = () => {
   if (fatal) return <ErrorBox title="Resolver call failed" error={fatal} />;
   if (!data) return <Spinner label="Loading incident" />;
 
-  const { incident, runbooks } = data;
+  const { incident, regulatoryCase, runbooks } = data;
   return (
     <Stack space="space.200">
       <Heading size="small">Incident</Heading>
@@ -121,15 +253,28 @@ const App = () => {
             <Strong>{incident.value.key}</Strong> {incident.value.summary}
           </Text>
           <Text>Priority: {incident.value.priority ?? 'none'}</Text>
-          <Text>Created (awareness): {incident.value.created}</Text>
-          <Text>Major classified at: {incident.value.majorClassifiedAt ?? 'not set'}</Text>
+          <Text>Created: {incident.value.created}</Text>
         </Stack>
       ) : (
         <ErrorBox title="Could not read the issue" error={incident.error} />
       )}
 
-      <Heading size="small">DORA deadlines</Heading>
-      {incident.ok ? <Deadlines incident={incident.value} now={now} /> : <Text>Unavailable.</Text>}
+      <Heading size="small">Regulatory case</Heading>
+      {incident.ok && regulatoryCase.ok ? (
+        <RegulatoryCaseSection
+          incident={incident.value}
+          regulatoryCase={regulatoryCase.value}
+          now={now}
+          onCaseChange={(updated) =>
+            setData((prev) => (prev ? { ...prev, regulatoryCase: { ok: true, value: updated } } : prev))
+          }
+        />
+      ) : (
+        <ErrorBox
+          title="Could not read the regulatory case"
+          error={regulatoryCase.ok ? 'Incident unavailable.' : regulatoryCase.error}
+        />
+      )}
 
       <Heading size="small">Runbooks</Heading>
       {runbooks.ok ? <Runbooks runbooks={runbooks.value} /> : <ErrorBox title="Could not read Confluence" error={runbooks.error} />}

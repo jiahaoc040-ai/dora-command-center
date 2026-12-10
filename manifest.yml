@@ -15,10 +15,12 @@ resources:
     path: src/frontend/index.tsx
 permissions:
   scopes:
-    # GET /rest/api/3/issue/{key}?expand=names  (Jira REST v3: Classic scope read:jira-work)
+    # GET /rest/api/3/issue/{key}               (Jira REST v3: Classic scope read:jira-work)
     - read:jira-work
     # GET /wiki/rest/api/search?cql=...          (Confluence REST v1: Classic scope search:confluence)
     - search:confluence
+    # RegulatoryCase records in Forge KVS (key case:{issueKey})
+    - storage:app
 app:
   id: ari:cloud:ecosystem::app/235e451f-e1d0-4809-af50-0d18f0c31824
   runtime:
