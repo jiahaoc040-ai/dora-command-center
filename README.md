@@ -6,7 +6,9 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 - the regulatory case for the incident, stored in Forge KVS under `case:{issueKey}`:
   1. no case yet: confirm the awareness time (defaults to issue creation, editable) and
      click **Open regulatory case**
-  2. case open: tick the DORA major-incident criteria that apply, write a rationale, and
+  2. case open: tick the DORA major-incident criteria that apply, write a rationale, enter
+     when it was classified as major (UTC date + time, default now; validated on the server:
+     not before the awareness time, not in the future beyond 5 minutes of clock skew), and
      click **Classify as major** (`decidedBy` is the resolver context accountId, never a
      frontend-supplied value)
   3. classified: countdowns to the DORA initial, intermediate and final report deadlines
@@ -33,12 +35,33 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
     worst case exceeds the 240 KiB KVS value limit, so items are trimmed to a 200 KiB budget,
     least relevant first (Confluence pages, then newest comments, then linked issues; never
     the incident), with a warning saying how many were omitted.
+- every time is shown as `2026-12-10 09:40 UTC (10:40 CET)`, in the entity time zone from the
+  forge variable `ENTITY_TIMEZONE` (IANA name, default `Europe/Berlin`); people are shown by
+  display name (`GET /rest/api/3/user`), falling back to the accountId
 - once evidence is collected, the **Regulatory report** (initial notification, DORA Annex I
   fields 2.1-2.10): each field with its value, status (verified / inferred / unknown), the
   evidence ids it cites (linked to the source) and, for inferred fields, the reasoning; the
   missing information list at the bottom. With no draft yet, the panel points to Rovo or offers
   **Generate skeleton**: a no-AI draft where the case-record fields and the incident
   description are verified and the rest is unknown.
+- **Review** of the latest draft: **Approve** or **Request changes** (reason required).
+  - Four-eyes rule, enforced by the resolver: the approver must not be the requester of a Rovo
+    draft (`requestedBy`, the accountId from the action's invocation context) or the user who
+    generated a skeleton (`createdBy`).
+  - With unknown fields, the approver must tick "I acknowledge N fields are unknown and will be
+    reported later"; the resolver checks N against the draft.
+  - Approval sets `status: 'approved'`, `approvedBy`, `approvedAt` and
+    `hash = SHA-256(canonicalJSON({ body, approvedBy, approvedAt, prevHash }))` (keys sorted
+    recursively, `src/domain/certificate.ts`), where `prevHash` is the hash of the case's previous
+    approved version (null for the first). Approved and changes-requested versions are never
+    rewritten; only the latest version can be reviewed, and a new draft (Rovo or skeleton)
+    becomes the next version.
+  - A comment "DORA initial notification v{n} approved by {name} at {time}. SHA-256: {hash}" is
+    added to the incident as the approver. If it fails, the approval stands and the panel warns.
+  - **Certificate** card for the newest approved version (versionId, full hash, prevHash,
+    approver, time) with **Verify integrity**: re-reads the version from KVS, recomputes the
+    hash, checks prevHash against the previous approved version, and on a mismatch names the
+    changed parts (per-part hashes recorded at approval).
 
 ### Rovo: DORA Reporting Officer
 
@@ -61,7 +84,7 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   **Browse agents**, pick **DORA Reporting Officer**. Rovo must be activated for the organization.
 - `app.rovo` (tag, description, keywords) becomes required for apps with `rovo:skill` on
   2027-01-05; Forge CLI 16.1.0 still rejects it (`app should NOT have additional property 'rovo'`),
-  so it is not in the manifest yet.
+  so it is commented out in `manifest.yml` and enabled on branch `app-rovo` for testing.
 
 No Jira custom fields are required; classification state lives entirely in KVS.
 
@@ -90,15 +113,23 @@ forge variables set ENTITY_NAME NovaBank
 forge variables set ENTITY_LEI <lei>
 forge variables set ENTITY_TYPE credit-institution
 forge variables set ENTITY_MEMBER_STATE DE
+forge variables set ENTITY_TIMEZONE Europe/Berlin
 ```
 
 Open an incident, click the app button above Activity, and approve the
 "Allow access" prompt the first time (the resolver calls the APIs with `asUser()`).
 Adding a scope (`storage:app` on Day 2, `read:space:confluence` on Day 3.1,
-`read:page:confluence` and `read:permission:jira` on Day 4) is a major version change: deploy
+`read:page:confluence` and `read:permission:jira` on Day 4, `read:jira-user` and
+`write:jira-work` on Day 5) is a major version change: deploy
 with `forge deploy --approve MAJOR_VERSION_RULE`, then upgrade both installations
 (`forge install --upgrade -p jira --site <you>.atlassian.net` and
 `forge install --upgrade -p confluence --site <you>.atlassian.net`).
+
+After the first setup, `./deploy.sh` runs the whole update: discard local
+`package-lock.json` changes, `git pull --ff-only`, `npm install`, `npm test`,
+`forge deploy --non-interactive --approve MAJOR_VERSION_RULE`, then
+`forge install --upgrade --non-interactive --confirm-scopes` for Jira and Confluence on
+one-atlas-wmok. It stops at the first failing step.
 
 ## Layout
 
@@ -111,6 +142,10 @@ with `forge deploy --approve MAJOR_VERSION_RULE`, then upgrade both installation
 | `src/storage.ts` | KVS reads/writes shared by resolvers and actions |
 | `src/domain/report.ts` | report schema (zod), validation, backend overwrite, skeleton, versions |
 | `src/domain/reportFields.ts` | report types and Annex I labels (no zod, used by the panel) |
+| `src/domain/certificate.ts` | canonical JSON, SHA-256 certificate hash, approve and verify |
+| `src/domain/approval.ts` | four-eyes rule, unknown-field acknowledgement, request changes |
+| `src/domain/time.ts` | `UTC (local)` time display, entity time zone, UTC date + time input |
+| `deploy.sh` | pull, test, deploy and upgrade both installations |
 | `src/domain/agentContext.ts` | issue resolution for actions, `get-case-context` response |
 | `rovo/prompts/` | agent prompt |
 | `skills/dora-report-skill/` | Rovo skill: `SKILL.md`, JSON schema, example report |

@@ -71,6 +71,11 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
     const target = await issueFor(payload);
     if ('ok' in target) return target;
     const { issueKey } = target;
+    // requestedBy comes from the invocation context only; the four-eyes rule depends on it.
+    const requestedBy = context?.accountId;
+    if (!requestedBy) {
+      return actionError('FORBIDDEN', 'The user calling this action could not be identified, so the draft was not saved.');
+    }
 
     const c = await getRegulatoryCase(issueKey);
     if (!c.ok) return actionError('STORAGE_ERROR', c.error);
@@ -103,7 +108,10 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
       );
     }
 
-    const version = await saveReportVersion(issueKey, c.value, validated.body, 'rovo-agent', context?.accountId);
+    const version = await saveReportVersion(issueKey, c.value, validated.body, 'rovo-agent', {
+      createdBy: requestedBy,
+      requestedBy,
+    });
     return {
       ok: true,
       issueKey,

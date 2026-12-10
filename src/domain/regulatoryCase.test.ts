@@ -6,6 +6,7 @@ import {
   openCase,
   panelState,
   parseAwarenessAt,
+  validateClassifiedMajorAt,
   validateCriteria,
   type RegulatoryCase,
 } from './regulatoryCase';
@@ -144,5 +145,45 @@ describe('storage shape', () => {
     expect(isRegulatoryCase(null)).toBe(false);
     expect(isRegulatoryCase({ issueKey: 'NBOPS-1' })).toBe(false);
     expect(isRegulatoryCase('case:NBOPS-1')).toBe(false);
+  });
+});
+
+describe('classifiedMajorAt input', () => {
+  const entity2 = { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' };
+  const now2 = new Date('2026-12-10T10:00:00Z');
+  const openCase2 = () =>
+    openCase({ issueKey: 'NBOPS-1', awarenessAt: '2026-12-10T09:12:00Z', entity: entity2, entityIncidentCode: 'NB-NBOPS-1', now: now2 });
+  const classify = (classifiedMajorAt: unknown, now = now2) =>
+    classifyAsMajor(openCase2(), { criteria: ['critical-services'], rationale: 'r', decidedBy: 'acc', classifiedMajorAt, now });
+
+  it('stores the entered time; decidedAt is when it was recorded', () => {
+    const c = classify('2026-12-10T09:40:00.000Z');
+    expect(c.classifiedMajorAt).toBe('2026-12-10T09:40:00.000Z');
+    expect(c.classification?.decidedAt).toBe('2026-12-10T10:00:00.000Z');
+  });
+
+  it('defaults to now when omitted', () => {
+    expect(classify(undefined).classifiedMajorAt).toBe('2026-12-10T10:00:00.000Z');
+  });
+
+  it('cannot be before awareness', () => {
+    expect(() => classify('2026-12-10T09:11:59Z')).toThrow(/before the awareness time/);
+    expect(classify('2026-12-10T09:12:00Z').classifiedMajorAt).toBe('2026-12-10T09:12:00.000Z');
+  });
+
+  it('cannot be in the future (beyond clock skew)', () => {
+    expect(() => classify('2026-12-10T10:06:00Z')).toThrow(/in the future/);
+    expect(classify('2026-12-10T10:04:00Z').classifiedMajorAt).toBe('2026-12-10T10:04:00.000Z');
+  });
+
+  it('needs a time zone', () => {
+    expect(() => classify('2026-12-10T09:40')).toThrow(/time zone/);
+    expect(() => classify(42)).toThrow(/required/);
+  });
+
+  it('validateClassifiedMajorAt normalises offsets to UTC', () => {
+    expect(validateClassifiedMajorAt('2026-12-10T10:40:00+01:00', '2026-12-10T09:12:00.000Z', now2)).toBe(
+      '2026-12-10T09:40:00.000Z',
+    );
   });
 });

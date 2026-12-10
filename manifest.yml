@@ -90,12 +90,31 @@ permissions:
     # Only when a Rovo action receives an issueKey input instead of the issue context:
     # action inputs are untrusted, so BROWSE_PROJECTS is checked for the calling user.
     - read:permission:jira
+    # GET /rest/api/3/user?accountId=...      (Jira REST v3: Classic scope read:jira-user)
+    # Display names of the decider, drafter, reviewer and approver.
+    - read:jira-user
+    # POST /rest/api/3/issue/{key}/comment     (Jira REST v3: Classic scope write:jira-work)
+    # Approval comment with the SHA-256 on the incident.
+    - write:jira-work
     # RegulatoryCase records in Forge KVS (key case:{issueKey})
     - storage:app
 app:
   id: ari:cloud:ecosystem::app/235e451f-e1d0-4809-af50-0d18f0c31824
   runtime:
     name: nodejs24.x
+  # app.rovo (tag, description, keywords) is required for apps with rovo:skill from 2027-01-05
+  # (https://developer.atlassian.com/platform/forge/manifest-reference/#rovo-metadata).
+  # Forge CLI 16.1.0 / @forge/manifest 13.10.0 still rejects it ("app should NOT have additional
+  # property 'rovo'"), so it is commented out here and enabled on branch app-rovo. Uncomment once
+  # forge lint accepts it:
+  # rovo:
+  #   tag: dcc
+  #   description: Drafts and verifies DORA major ICT incident notifications from Jira evidence
+  #   keywords:
+  #     - dora
+  #     - incident-report
+  #     - ict-incident
+  #     - compliance
   compatibility:
     jira:
       required: true

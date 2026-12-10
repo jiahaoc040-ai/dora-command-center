@@ -135,9 +135,15 @@ describe('save-report-draft', () => {
   it('validates, stores report:{key}:v1 and appends it to the case', async () => {
     const r = (await saveReportDraft(inContext({ reportJson: example }), { accountId: 'acc-9' })) as Record<string, unknown>;
     expect(r).toMatchObject({ ok: true, issueKey: 'NBOPS-1', versionId: 'v1', counts: { verified: 6, inferred: 1, unknown: 3 } });
-    const stored = store.get('report:NBOPS-1:v1') as { draftedBy: string; createdBy: string; body: { incidentReferenceCode: { value: string } } };
+    const stored = store.get('report:NBOPS-1:v1') as {
+      draftedBy: string;
+      createdBy: string;
+      requestedBy: string;
+      body: { incidentReferenceCode: { value: string } };
+    };
     expect(stored.draftedBy).toBe('rovo-agent');
     expect(stored.createdBy).toBe('acc-9');
+    expect(stored.requestedBy).toBe('acc-9');
     expect(stored.body.incidentReferenceCode.value).toBe('NB-NBOPS-1');
     expect((store.get('case:NBOPS-1') as { reportVersionIds: string[] }).reportVersionIds).toEqual(['v1']);
   });
@@ -145,21 +151,32 @@ describe('save-report-draft', () => {
   it('SCHEMA_INVALID with errors, nothing stored', async () => {
     const bad = JSON.parse(example);
     bad.description.evidenceIds = ['E42'];
-    const r = await saveReportDraft(inContext({ reportJson: JSON.stringify(bad) }), {});
+    const r = await saveReportDraft(inContext({ reportJson: JSON.stringify(bad) }), { accountId: 'acc-9' });
     expect(r).toMatchObject({ ok: false, errorCode: 'SCHEMA_INVALID' });
     expect((r as { errors: string[] }).errors[0]).toMatch(/E42/);
     expect(store.has('report:NBOPS-1:v1')).toBe(false);
   });
 
   it('SCHEMA_INVALID when reportJson is missing', async () => {
-    expect(await saveReportDraft(inContext(), {})).toMatchObject({ ok: false, errorCode: 'SCHEMA_INVALID' });
+    expect(await saveReportDraft(inContext(), { accountId: 'acc-9' })).toMatchObject({ ok: false, errorCode: 'SCHEMA_INVALID' });
   });
 
   it('refuses before classification', async () => {
     store.set('case:NBOPS-1', { ...classifiedCase, classification: undefined, classifiedMajorAt: undefined });
-    expect(await saveReportDraft(inContext({ reportJson: example }), {})).toMatchObject({
+    expect(await saveReportDraft(inContext({ reportJson: example }), { accountId: 'acc-9' })).toMatchObject({
       ok: false,
       errorCode: 'CASE_NOT_CLASSIFIED',
     });
+  });
+
+  it('requestedBy comes from the context, never from the input', async () => {
+    const r = await saveReportDraft(inContext({ reportJson: example, requestedBy: 'acc-forged' }), { accountId: 'acc-9' });
+    expect(r.ok).toBe(true);
+    expect((store.get('report:NBOPS-1:v1') as { requestedBy: string }).requestedBy).toBe('acc-9');
+  });
+
+  it('refuses when the calling user is unknown (four-eyes needs requestedBy)', async () => {
+    expect(await saveReportDraft(inContext({ reportJson: example }), {})).toMatchObject({ ok: false, errorCode: 'FORBIDDEN' });
+    expect(store.has('report:NBOPS-1:v1')).toBe(false);
   });
 });

@@ -5,8 +5,10 @@ import type {
   CaseResult,
   EvidenceResult,
   PanelData,
+  ApproveResult,
   ReportResult,
   Section,
+  VerifyResult,
   IncidentInfo,
   RunbookLink,
 } from '../shared/types';
@@ -29,12 +31,25 @@ import {
 } from '../domain/evidence';
 import { buildRelevantPagesCql, extractKeywords } from '../domain/keywords';
 import { generateSkeleton, validateReportDraft } from '../domain/report';
-import { getEvidence, getLatestReport, getRegulatoryCase, saveReportVersion } from '../storage';
+import {
+  getEvidence,
+  getLatestReport,
+  getRegulatoryCase,
+  getReportVersion,
+  previousApproved,
+  putReportVersion,
+  saveReportVersion,
+} from '../storage';
+import { checkApproval, checkRequestChanges, requestChangesVersion } from '../domain/approval';
+import { approveVersion, verifyVersion } from '../domain/certificate';
+import { formatDualIso, resolveTimeZone, TIME_ZONE_ENV } from '../domain/time';
+import type { ReportVersion } from '../domain/reportFields';
 import {
   caseKey,
   panelState,
   classifyAsMajor,
   openCase,
+  type RegulatoryCase,
   type RegulatoryEntity,
 } from '../domain/regulatoryCase';
 
@@ -229,6 +244,48 @@ function entityFromEnv(): RegulatoryEntity {
   };
 }
 
+/** Entity time zone for display (forge variable ENTITY_TIMEZONE, default Europe/Berlin). */
+const entityTimeZone = () => resolveTimeZone(process.env[TIME_ZONE_ENV]);
+
+/**
+ * Display name for an accountId: GET /rest/api/3/user?accountId= (scope
+ * read:jira-user). null when the user cannot be read; callers show the accountId.
+ */
+async function fetchDisplayName(accountId: string): Promise<string | null> {
+  try {
+    const res = await api.asUser().requestJira(route`/rest/api/3/user?accountId=${accountId}`, jsonHeaders);
+    if (!res.ok) return null;
+    const user = (await res.json()) as { displayName?: unknown };
+    return typeof user.displayName === 'string' && user.displayName.trim() ? user.displayName : null;
+  } catch {
+    return null;
+  }
+}
+
+/** accountId -> display name for the ids that could be resolved. */
+async function displayNames(ids: Array<string | undefined>): Promise<Record<string, string>> {
+  const unique = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))];
+  const names = await Promise.all(unique.map(fetchDisplayName));
+  return Object.fromEntries(unique.flatMap((id, i) => (names[i] ? [[id, names[i]]] : [])));
+}
+
+const reportPeople = (v: ReportVersion | null | undefined) =>
+  v ? [v.createdBy, v.requestedBy, v.approvedBy, v.review?.reviewer] : [];
+
+/** Plain-text comment on the incident, as the approving user (scope write:jira-work). */
+async function addIssueComment(issueKey: string, text: string): Promise<Section<string>> {
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+    }),
+  });
+  if (!res.ok) return failure(res, 'Jira POST comment');
+  const created = (await res.json()) as { id?: string };
+  return { ok: true, value: String(created.id ?? '') };
+}
+
 function issueKeyFromContext(context: { extension?: { issue?: { key?: string } } }): string | null {
   return context.extension?.issue?.key ?? null;
 }
@@ -243,6 +300,9 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
       runbooks: { ok: false, error },
       evidence: { ok: false, error },
       report: { ok: false, error },
+      approvedReport: { ok: false, error },
+      timeZone: entityTimeZone(),
+      people: {},
     };
   }
   // Independent sections: one failure must not hide the others.
@@ -252,10 +312,24 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
     getRunbooks().catch((e: unknown) => ({ ok: false as const, error: String(e) })),
     getEvidence(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
   ]);
-  const report = regulatoryCase.ok
-    ? await getLatestReport(issueKey, regulatoryCase.value).catch((e: unknown) => ({ ok: false as const, error: String(e) }))
-    : { ok: false as const, error: 'Regulatory case unavailable' };
-  return { incident, regulatoryCase, runbooks, evidence, report };
+  const unavailable = { ok: false as const, error: 'Regulatory case unavailable' };
+  const [report, approvedReport] = regulatoryCase.ok
+    ? await Promise.all([
+        getLatestReport(issueKey, regulatoryCase.value).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
+        regulatoryCase.value
+          ? previousApproved(issueKey, regulatoryCase.value).then(
+              (value) => ({ ok: true as const, value }),
+              (e: unknown) => ({ ok: false as const, error: String(e) }),
+            )
+          : Promise.resolve({ ok: true as const, value: null }),
+      ])
+    : [unavailable, unavailable];
+  const people = await displayNames([
+    regulatoryCase.ok ? regulatoryCase.value?.classification?.decidedBy : undefined,
+    ...reportPeople(report.ok ? report.value : null),
+    ...reportPeople(approvedReport.ok ? approvedReport.value : null),
+  ]);
+  return { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone: entityTimeZone(), people };
 });
 
 /** Latest report only, for the panel's reload after Rovo saved a draft. */
@@ -279,6 +353,9 @@ resolver.define('getReport', async ({ context }): Promise<ReportResult> => {
 resolver.define('generateSkeleton', async ({ context }): Promise<ReportResult> => {
   const issueKey = issueKeyFromContext(context);
   if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  // The trigger is recorded as the drafter, for the four-eyes rule.
+  const accountId: string | undefined = context.accountId;
+  if (!accountId) return { ok: false, error: 'No accountId in resolver context' };
   try {
     const [c, ev] = await Promise.all([getRegulatoryCase(issueKey), getEvidence(issueKey)]);
     if (!c.ok) return c;
@@ -294,7 +371,9 @@ resolver.define('generateSkeleton', async ({ context }): Promise<ReportResult> =
       evidenceIds: new Set(ev.value.items.map((e) => e.id)),
     });
     if (!validated.ok) return { ok: false, error: `Skeleton failed validation: ${validated.errors.join('; ')}` };
-    const version = await saveReportVersion(issueKey, c.value, validated.body, 'skeleton-generator', context.accountId);
+    const version = await saveReportVersion(issueKey, c.value, validated.body, 'skeleton-generator', {
+      createdBy: accountId,
+    });
     return { ok: true, value: version };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -340,10 +419,15 @@ resolver.define(
     try {
       const existing = await getRegulatoryCase(issueKey);
       if (!existing.ok) return existing;
-      const { criteria, rationale } = (payload ?? {}) as { criteria?: unknown; rationale?: unknown };
-      const regulatoryCase = classifyAsMajor(existing.value, { criteria, rationale, decidedBy });
+      const { criteria, rationale, classifiedMajorAt } = (payload ?? {}) as {
+        criteria?: unknown;
+        rationale?: unknown;
+        classifiedMajorAt?: unknown;
+      };
+      // classifiedMajorAt is validated here (not before awarenessAt, not in the future).
+      const regulatoryCase = classifyAsMajor(existing.value, { criteria, rationale, decidedBy, classifiedMajorAt });
       await kvs.set(caseKey(issueKey), regulatoryCase);
-      return { ok: true, value: regulatoryCase };
+      return { ok: true, value: regulatoryCase, people: await displayNames([decidedBy]) };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
@@ -427,4 +511,109 @@ resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> 
   }
 });
 
+/** Loads the case and the requested version for the review resolvers. */
+async function loadVersion(
+  issueKey: string,
+  versionId: unknown,
+): Promise<Section<{ regulatoryCase: RegulatoryCase; version: ReportVersion }>> {
+  if (typeof versionId !== 'string' || versionId === '') return { ok: false, error: 'versionId is required' };
+  const c = await getRegulatoryCase(issueKey);
+  if (!c.ok) return c;
+  if (!c.value) return { ok: false, error: `No regulatory case is open for ${issueKey}` };
+  if (!(c.value.reportVersionIds ?? []).includes(versionId)) {
+    return { ok: false, error: `Report version ${versionId} does not exist for ${issueKey}` };
+  }
+  const version = await getReportVersion(issueKey, versionId);
+  if (!version) return { ok: false, error: `Report version ${versionId} is missing from storage` };
+  return { ok: true, value: { regulatoryCase: c.value, version } };
+}
+
+/**
+ * Approve: four-eyes rule and unknown-field acknowledgement (domain/approval),
+ * then hash { body, approvedBy, approvedAt, prevHash } and store the version
+ * as approved. Approved versions are never written again. Then a comment with
+ * the hash is added to the incident; if that fails the approval stands and a
+ * warning is returned.
+ */
+resolver.define('approveReport', async ({ payload, context }): Promise<ApproveResult> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  const approverId: string | undefined = context.accountId;
+  try {
+    const { versionId, acknowledgedUnknown } = (payload ?? {}) as { versionId?: unknown; acknowledgedUnknown?: unknown };
+    const loaded = await loadVersion(issueKey, versionId);
+    if (!loaded.ok) return loaded;
+    const { regulatoryCase, version } = loaded.value;
+    const check = checkApproval({
+      version,
+      latestVersionId: regulatoryCase.reportVersionIds?.at(-1),
+      approverId,
+      acknowledgedUnknown,
+    });
+    if (!check.ok) return check;
+
+    const prev = await previousApproved(issueKey, regulatoryCase, version.versionId);
+    const approved = approveVersion(version, approverId!, new Date().toISOString(), prev?.hash ?? null);
+    await putReportVersion(issueKey, approved);
+
+    const name = (await fetchDisplayName(approverId!)) ?? approverId!;
+    const text =
+      `DORA initial notification ${approved.versionId} approved by ${name} at ` +
+      `${formatDualIso(approved.approvedAt, entityTimeZone())}. SHA-256: ${approved.hash}`;
+    const comment = await addIssueComment(issueKey, text).catch((e: unknown) => ({
+      ok: false as const,
+      error: e instanceof Error ? e.message : String(e),
+    }));
+    return {
+      ok: true,
+      value: approved,
+      people: await displayNames(reportPeople(approved)),
+      ...(comment.ok ? {} : { warning: `Approved, but the Jira comment could not be added: ${comment.error}` }),
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+/** Request changes: records reviewer, reason and time; a new draft becomes the next version. */
+resolver.define('requestReportChanges', async ({ payload, context }): Promise<ApproveResult> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  const reviewer: string | undefined = context.accountId;
+  if (!reviewer) return { ok: false, error: 'No accountId in resolver context' };
+  try {
+    const { versionId, reason } = (payload ?? {}) as { versionId?: unknown; reason?: unknown };
+    const loaded = await loadVersion(issueKey, versionId);
+    if (!loaded.ok) return loaded;
+    const { regulatoryCase, version } = loaded.value;
+    const check = checkRequestChanges(version, regulatoryCase.reportVersionIds?.at(-1), reason);
+    if (!check.ok) return check;
+    const updated = requestChangesVersion(version, reviewer, reason as string, new Date().toISOString());
+    await putReportVersion(issueKey, updated);
+    return { ok: true, value: updated, people: await displayNames(reportPeople(updated)) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+/**
+ * Verify integrity: re-reads the version from KVS, recomputes its hash and
+ * checks prevHash against the stored hash of the previous approved version.
+ */
+resolver.define('verifyReport', async ({ payload, context }): Promise<VerifyResult> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  try {
+    const loaded = await loadVersion(issueKey, (payload as { versionId?: unknown } | undefined)?.versionId);
+    if (!loaded.ok) return loaded;
+    const { regulatoryCase, version } = loaded.value;
+    if (version.status !== 'approved') return { ok: false, error: `Version ${version.versionId} is not approved` };
+    const prev = await previousApproved(issueKey, regulatoryCase, version.versionId);
+    return { ok: true, value: verifyVersion(version, prev?.hash ?? null) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
 export const handler = resolver.getDefinitions();
+

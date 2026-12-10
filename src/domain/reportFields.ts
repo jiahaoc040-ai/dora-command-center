@@ -30,16 +30,48 @@ export type ReportFieldKey = Exclude<keyof InitialNotification, 'kind' | 'missin
 
 export type DraftedBy = 'rovo-agent' | 'skeleton-generator';
 
+export type ReportStatus = 'draft' | 'approved' | 'changes-requested';
+
+export interface ReportReview {
+  /** accountId of the reviewer, from resolver context. */
+  reviewer: string;
+  reason: string;
+  reviewedAt: string;
+}
+
 export interface ReportVersion {
   versionId: string;
   kind: 'initial';
   body: InitialNotification;
-  status: 'draft';
+  status: ReportStatus;
   draftedBy: DraftedBy;
-  /** accountId from the invocation context. */
+  /** accountId from the invocation context (the user who triggered the draft). */
   createdBy?: string;
+  /** Rovo drafts: accountId of the user who called save-report-draft (context, never input). */
+  requestedBy?: string;
   createdAt: string;
-  prevHash: null;
+  /** Set on approval. */
+  approvedBy?: string;
+  approvedAt?: string;
+  /** SHA-256 (hex) of canonicalJSON({ body, approvedBy, approvedAt, prevHash }); set on approval. */
+  hash?: string;
+  /** Hash of the case's previous approved version; null for the first. Set on approval. */
+  prevHash: string | null;
+  /** Per-part hashes at approval, to name the parts that changed when verification fails. */
+  fieldHashes?: Record<string, string>;
+  /** Set by Request changes. */
+  review?: ReportReview;
+}
+
+/** Who asked for the draft: the four-eyes rule forbids this person from approving it. */
+export const requesterOf = (v: Pick<ReportVersion, 'requestedBy' | 'createdBy'>): string | undefined =>
+  v.requestedBy ?? v.createdBy;
+
+/** Counts for the agent's closing summary, the panel and the approval check. */
+export function statusCounts(body: InitialNotification): Record<FieldStatus, number> {
+  const counts: Record<FieldStatus, number> = { verified: 0, inferred: 0, unknown: 0 };
+  for (const { key } of REPORT_FIELDS) counts[(body[key] as ReportField<unknown>).status]++;
+  return counts;
 }
 
 /** Display order, labels and Annex I references. */

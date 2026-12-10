@@ -51,7 +51,7 @@ export interface RegulatoryCase {
   entity: RegulatoryEntity;
   /** ISO 8601 UTC timestamp of when the entity became aware of the incident. */
   awarenessAt: string;
-  /** ISO 8601 UTC; set when classified as major (same instant as decidedAt). */
+  /** ISO 8601 UTC; when the incident was classified as major (entered by the decider, defaults to decidedAt). */
   classifiedMajorAt?: string;
   classification?: Classification;
   /** Report versions in creation order (report:{issueKey}:{versionId}). */
@@ -86,6 +86,30 @@ export function parseAwarenessAt(value: unknown): string {
   return parsed.toISOString();
 }
 
+/** Allowance for clock differences between the browser and the server. */
+export const CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * Validates a user-entered classification time: a timestamp with a zone, not
+ * before awarenessAt and not after now (beyond CLOCK_SKEW_MS). Returns ISO UTC.
+ */
+export function validateClassifiedMajorAt(value: unknown, awarenessAt: string, now: Date): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new RangeError('classifiedMajorAt is required');
+  }
+  const parsed = parseJiraDateTime(value.trim());
+  if (!parsed) {
+    throw new RangeError(`classifiedMajorAt "${value}" is not a parseable timestamp with a time zone`);
+  }
+  if (parsed.getTime() < new Date(awarenessAt).getTime()) {
+    throw new RangeError(`Classification time cannot be before the awareness time (${awarenessAt})`);
+  }
+  if (parsed.getTime() > now.getTime() + CLOCK_SKEW_MS) {
+    throw new RangeError('Classification time cannot be in the future');
+  }
+  return parsed.toISOString();
+}
+
 export interface OpenCaseInput {
   issueKey: string;
   awarenessAt: unknown;
@@ -102,7 +126,7 @@ export function openCase(input: OpenCaseInput): RegulatoryCase {
   const awarenessAt = parseAwarenessAt(input.awarenessAt);
   const now = input.now ?? new Date();
   // Small clock-skew allowance; awareness in the future is a data entry error.
-  if (new Date(awarenessAt).getTime() > now.getTime() + 5 * 60 * 1000) {
+  if (new Date(awarenessAt).getTime() > now.getTime() + CLOCK_SKEW_MS) {
     throw new RangeError('awarenessAt cannot be in the future');
   }
   return {
@@ -118,6 +142,8 @@ export interface ClassifyInput {
   rationale: unknown;
   /** Must come from the resolver context accountId, never from the frontend. */
   decidedBy: string;
+  /** When the incident was classified as major; defaults to now. */
+  classifiedMajorAt?: unknown;
   /** Injectable clock for tests; defaults to now. */
   now?: Date;
 }
@@ -155,13 +181,18 @@ export function classifyAsMajor(
   if (rationale === '') {
     throw new RangeError('A classification rationale is required');
   }
-  const decidedAt = (input.now ?? new Date()).toISOString();
-  if (new Date(decidedAt).getTime() < new Date(existing.awarenessAt).getTime()) {
+  const now = input.now ?? new Date();
+  const decidedAt = now.toISOString();
+  const classifiedMajorAt =
+    input.classifiedMajorAt === undefined || input.classifiedMajorAt === null || input.classifiedMajorAt === ''
+      ? decidedAt
+      : validateClassifiedMajorAt(input.classifiedMajorAt, existing.awarenessAt, now);
+  if (new Date(classifiedMajorAt).getTime() < new Date(existing.awarenessAt).getTime()) {
     throw new RangeError('Classification cannot precede awarenessAt');
   }
   return {
     ...existing,
-    classifiedMajorAt: decidedAt,
+    classifiedMajorAt,
     classification: {
       criteria,
       decidedBy: input.decidedBy,

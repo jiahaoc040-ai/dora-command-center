@@ -1,10 +1,11 @@
 import type { RegulatoryCase } from '../domain/regulatoryCase';
 // Type-only: evidence.ts uses node:crypto, which must not reach the UI Kit bundle.
 import type { Evidence, EvidenceRecord, EvidenceSource, EvidenceWarning } from '../domain/evidence';
-import type { FieldStatus, InitialNotification, ReportField, ReportVersion } from '../domain/report';
+import type { FieldStatus, InitialNotification, ReportField, ReportReview, ReportStatus, ReportVersion } from '../domain/reportFields';
+import type { VerifyOutcome } from '../domain/certificate';
 
 export type { RegulatoryCase, Evidence, EvidenceRecord, EvidenceSource, EvidenceWarning };
-export type { FieldStatus, InitialNotification, ReportField, ReportVersion };
+export type { FieldStatus, InitialNotification, ReportField, ReportReview, ReportStatus, ReportVersion, VerifyOutcome };
 
 export type Section<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -31,15 +32,32 @@ export interface PanelData {
   evidence: Section<EvidenceRecord | null>;
   /** Latest regulatory report version, null when none has been drafted. */
   report: Section<ReportVersion | null>;
+  /** Newest approved version (its certificate), null when none is approved. */
+  approvedReport: Section<ReportVersion | null>;
+  /** Entity time zone for display (ENTITY_TIMEZONE, default Europe/Berlin). */
+  timeZone: string;
+  /** accountId -> display name, for the ids that could be resolved. */
+  people: Record<string, string>;
 }
 
 /** Result of getReport (null: no draft yet) and generateSkeleton (always a version). */
 export type ReportResult = Section<ReportVersion | null>;
 
 /** Result of the open/classify mutations; the frontend merges it into PanelData. */
-export type CaseResult = Section<RegulatoryCase>;
+/** people: display name of the decider after classification. */
+export type CaseResult =
+  | { ok: true; value: RegulatoryCase; people?: Record<string, string> }
+  | { ok: false; error: string };
 
 /** Result of collectEvidence. durationMs is the resolver's own timing, not stored. */
 export type EvidenceResult =
   | { ok: true; value: EvidenceRecord; durationMs: number }
   | { ok: false; error: string };
+
+/** approveReport / requestReportChanges: the updated version, names for its people, and a non-fatal warning. */
+export type ApproveResult =
+  | { ok: true; value: ReportVersion; people: Record<string, string>; warning?: string }
+  | { ok: false; error: string };
+
+export type VerifyResult = Section<VerifyOutcome>;
+

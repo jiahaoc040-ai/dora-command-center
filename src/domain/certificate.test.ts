@@ -1,0 +1,123 @@
+import { describe, expect, it } from 'vitest';
+import { approveVersion, canonicalJson, certificateHash, sha256Hex, verifyVersion, type CertificateInput } from './certificate';
+import type { InitialNotification, ReportVersion } from './reportFields';
+
+const unknown = { value: null, evidenceIds: [], status: 'unknown' as const };
+const body: InitialNotification = {
+  kind: 'initial',
+  incidentReferenceCode: { value: 'NB-NBOPS-1', evidenceIds: [], status: 'verified', note: 'Set from the regulatory case record' },
+  detectedAt: { value: '2026-12-10T09:12:00.000Z', evidenceIds: [], status: 'verified' },
+  classifiedMajorAt: { value: '2026-12-10T09:40:00.000Z', evidenceIds: [], status: 'verified' },
+  description: { value: 'Card authorisation down', evidenceIds: ['E1'], status: 'verified' },
+  classificationCriteria: { value: ['critical-services'], evidenceIds: [], status: 'verified' },
+  geographicalSpread: unknown,
+  discovery: unknown,
+  originatesFromThirdParty: { value: false, evidenceIds: ['E2'], status: 'inferred', note: 'No vendor named' },
+  bcpActivated: unknown,
+  otherInformation: unknown,
+  missingInformation: ['Member States affected'],
+};
+const input = (): CertificateInput => ({
+  body: structuredClone(body),
+  approvedBy: 'acc-approver',
+  approvedAt: '2026-12-10T11:00:00.000Z',
+  prevHash: null,
+});
+
+describe('canonicalJson', () => {
+  it('sorts keys recursively and drops whitespace', () => {
+    expect(canonicalJson({ b: 1, a: { d: [3, { z: 1, y: 2 }], c: 'x' } })).toBe('{"a":{"c":"x","d":[3,{"y":2,"z":1}]},"b":1}');
+  });
+
+  it('keeps array order', () => {
+    expect(canonicalJson([2, 1])).not.toBe(canonicalJson([1, 2]));
+  });
+
+  it('follows JSON.stringify for undefined, null and strings', () => {
+    expect(canonicalJson({ a: undefined, b: null, c: 'é"\n' })).toBe('{"b":null,"c":"é\\"\\n"}');
+    expect(canonicalJson([undefined])).toBe('[null]');
+  });
+
+  it('rejects values JSON cannot represent faithfully', () => {
+    expect(() => canonicalJson({ n: Number.NaN })).toThrow(TypeError);
+    expect(() => canonicalJson({ n: BigInt(1) })).toThrow(TypeError);
+  });
+});
+
+describe('certificateHash', () => {
+  it('is SHA-256 hex', () => {
+    expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    expect(certificateHash(input())).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('same content in a different key order gives the same hash', () => {
+    const a = input();
+    const reordered = JSON.parse(
+      JSON.stringify({
+        prevHash: a.prevHash,
+        approvedAt: a.approvedAt,
+        body: Object.fromEntries(Object.entries(a.body).reverse()),
+        approvedBy: a.approvedBy,
+      }),
+    ) as CertificateInput;
+    expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(a));
+    expect(certificateHash(reordered)).toBe(certificateHash(a));
+  });
+
+  it('changing one field changes the hash', () => {
+    const base = certificateHash(input());
+    const edited = input();
+    edited.body.description.value = 'Card authorisation down.';
+    expect(certificateHash(edited)).not.toBe(base);
+    const flipped = input();
+    flipped.body.originatesFromThirdParty.value = true;
+    expect(certificateHash(flipped)).not.toBe(base);
+    expect(certificateHash({ ...input(), approvedAt: '2026-12-10T11:00:01.000Z' })).not.toBe(base);
+    expect(certificateHash({ ...input(), approvedBy: 'someone-else' })).not.toBe(base);
+    expect(certificateHash({ ...input(), prevHash: 'a'.repeat(64) })).not.toBe(base);
+  });
+});
+
+describe('approveVersion / verifyVersion', () => {
+  const draft: ReportVersion = {
+    versionId: 'v2',
+    kind: 'initial',
+    body,
+    status: 'draft',
+    draftedBy: 'rovo-agent',
+    requestedBy: 'acc-requester',
+    createdBy: 'acc-requester',
+    createdAt: '2026-12-10T10:30:00.000Z',
+    prevHash: null,
+  };
+  const prev = 'f'.repeat(64);
+
+  it('approves with the hash of { body, approvedBy, approvedAt, prevHash }', () => {
+    const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', prev);
+    expect(approved).toMatchObject({ status: 'approved', approvedBy: 'acc-approver', prevHash: prev });
+    expect(approved.hash).toBe(certificateHash({ ...input(), prevHash: prev }));
+    expect(verifyVersion(approved, prev)).toMatchObject({ verified: true, mismatchedFields: [], prevHashMatches: true });
+  });
+
+  it('a value edited in storage is a mismatch naming the field', () => {
+    const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', prev);
+    const tampered = structuredClone(approved);
+    tampered.body.description.value = 'Something else';
+    const r = verifyVersion(tampered, prev);
+    expect(r.verified).toBe(false);
+    expect(r.storedHash).toBe(approved.hash);
+    expect(r.computedHash).not.toBe(approved.hash);
+    expect(r.mismatchedFields).toEqual(['body.description']);
+  });
+
+  it('a broken chain is a mismatch even when the version itself is intact', () => {
+    const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', prev);
+    expect(verifyVersion(approved, null)).toMatchObject({ verified: false, prevHashMatches: false, mismatchedFields: [] });
+  });
+
+  it('first approved version has prevHash null', () => {
+    const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', null);
+    expect(approved.prevHash).toBeNull();
+    expect(verifyVersion(approved, null).verified).toBe(true);
+  });
+});

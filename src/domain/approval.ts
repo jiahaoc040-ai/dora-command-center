@@ -1,0 +1,66 @@
+/**
+ * Review rules for report versions (pure). Enforced by the resolvers; the
+ * panel uses the same messages.
+ */
+import { requesterOf, statusCounts, type ReportReview, type ReportVersion } from './reportFields';
+
+export const FOUR_EYES_MESSAGE = 'Four-eyes rule: the person who requested this draft cannot approve it.';
+export const REVIEW_REASON_MAX = 2000;
+
+type Check = { ok: true } | { ok: false; error: string };
+
+/** Only the newest version, and only while it is a draft, can be approved or sent back. */
+export function checkReviewable(v: ReportVersion, latestVersionId: string | undefined): Check {
+  if (v.versionId !== latestVersionId) {
+    return { ok: false, error: `Only the latest version (${latestVersionId ?? 'none'}) can be reviewed.` };
+  }
+  if (v.status !== 'draft') {
+    return { ok: false, error: `Version ${v.versionId} is ${v.status} and cannot be changed.` };
+  }
+  return { ok: true };
+}
+
+export interface ApprovalRequest {
+  version: ReportVersion;
+  latestVersionId: string | undefined;
+  /** From resolver context. */
+  approverId: string | undefined;
+  /** The number of unknown fields the approver acknowledged in the panel. */
+  acknowledgedUnknown: unknown;
+}
+
+export function checkApproval(r: ApprovalRequest): Check {
+  const reviewable = checkReviewable(r.version, r.latestVersionId);
+  if (!reviewable.ok) return reviewable;
+  if (!r.approverId) return { ok: false, error: 'The approver could not be identified.' };
+  const requester = requesterOf(r.version);
+  // Fail closed: without a recorded requester the rule cannot be checked.
+  if (!requester) {
+    return { ok: false, error: 'This draft has no recorded requester, so the four-eyes rule cannot be checked. Draft a new version.' };
+  }
+  if (requester === r.approverId) return { ok: false, error: FOUR_EYES_MESSAGE };
+  const unknown = statusCounts(r.version.body).unknown;
+  if (unknown > 0 && r.acknowledgedUnknown !== unknown) {
+    return {
+      ok: false,
+      error: `Acknowledge that ${unknown} fields are unknown and will be reported later before approving.`,
+    };
+  }
+  return { ok: true };
+}
+
+export function checkRequestChanges(v: ReportVersion, latestVersionId: string | undefined, reason: unknown): Check {
+  const reviewable = checkReviewable(v, latestVersionId);
+  if (!reviewable.ok) return reviewable;
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  if (text === '') return { ok: false, error: 'A reason is required to request changes.' };
+  if (text.length > REVIEW_REASON_MAX) {
+    return { ok: false, error: `The reason is too long (max ${REVIEW_REASON_MAX} characters).` };
+  }
+  return { ok: true };
+}
+
+export function requestChangesVersion(v: ReportVersion, reviewer: string, reason: string, reviewedAt: string): ReportVersion {
+  const review: ReportReview = { reviewer, reason: reason.trim(), reviewedAt };
+  return { ...v, status: 'changes-requested', review };
+}

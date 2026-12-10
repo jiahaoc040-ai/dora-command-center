@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import ForgeReconciler, {
   Button,
   Checkbox,
   Code,
+  DatePicker,
   Heading,
   Inline,
   Label,
@@ -17,13 +18,16 @@ import ForgeReconciler, {
   Text,
   TextArea,
   Textfield,
+  TimePicker,
   Tooltip,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { computeDeadlines, formatRemaining, msRemaining } from '../domain/deadlines';
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
-import { REPORT_FIELDS } from '../domain/reportFields';
+import { REPORT_FIELDS, statusCounts } from '../domain/reportFields';
+import { FOUR_EYES_MESSAGE } from '../domain/approval';
+import { DEFAULT_TIME_ZONE, formatDualIso, formatDualTime, utcFromDateAndTime } from '../domain/time';
 import type {
   CaseResult,
   Evidence,
@@ -38,9 +42,33 @@ import type {
   ReportResult,
   ReportVersion,
   RunbookLink,
+  ApproveResult,
+  VerifyResult,
 } from '../shared/types';
 
-const fmtUtc = (d: Date) => `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+/** Entity time zone and accountId -> name, from getPanelData. */
+const Display = createContext<{ timeZone: string; people: Record<string, string> }>({
+  timeZone: DEFAULT_TIME_ZONE,
+  people: {},
+});
+/** "2026-12-10 09:40 UTC (10:40 CET)" */
+const useFmt = () => {
+  const { timeZone } = useContext(Display);
+  return (t: Date | string | undefined | null) =>
+    t instanceof Date ? formatDualTime(t, timeZone) : formatDualIso(t, timeZone);
+};
+/** Display name, falling back to the accountId when the user API could not resolve it. */
+const useName = () => {
+  const { people } = useContext(Display);
+  return (accountId: string | undefined) => (accountId ? (people[accountId] ?? accountId) : 'unknown');
+};
+
+/** Preview line under a UTC input: the converted time, or why it is invalid. */
+const TimePreview = ({ iso }: { iso: string | null }) => {
+  const fmt = useFmt();
+  const d = iso ? parseJiraDateTime(iso) : null;
+  return <Text>{d ? `= ${fmt(d)}` : 'Not a valid UTC timestamp'}</Text>;
+};
 
 /** Re-render every 30s so countdowns move without refetching. */
 function useNow(intervalMs = 30_000): Date {
@@ -53,12 +81,13 @@ function useNow(intervalMs = 30_000): Date {
 }
 
 const Countdown = ({ label, deadline, now, note }: { label: string; deadline: Date; now: Date; note?: string }) => {
+  const fmt = useFmt();
   const ms = msRemaining(deadline, now);
   const appearance = ms < 0 ? 'removed' : ms < 4 * 3600_000 ? 'moved' : 'success';
   return (
     <Inline space="space.100" alignBlock="center">
       <Strong>{label}</Strong>
-      <Text>{fmtUtc(deadline)}</Text>
+      <Text>{fmt(deadline)}</Text>
       <Lozenge appearance={appearance}>{formatRemaining(ms)}</Lozenge>
       {note ? <Text>({note})</Text> : null}
     </Inline>
@@ -106,12 +135,18 @@ const RegulatoryCaseSection = ({
   incident: IncidentInfo;
   regulatoryCase: RegulatoryCase | null;
   now: Date;
-  onCaseChange: (regulatoryCase: RegulatoryCase) => void;
+  onCaseChange: (regulatoryCase: RegulatoryCase, people?: Record<string, string>) => void;
 }) => {
   const state = panelState(regulatoryCase);
   const [awarenessInput, setAwarenessInput] = useState<string | null>(null);
   const [criteria, setCriteria] = useState<MajorCriterionId[]>([]);
   const [rationale, setRationale] = useState('');
+  // Classification time, entered as UTC date + time; defaults to now.
+  const [classifiedDate, setClassifiedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [classifiedTime, setClassifiedTime] = useState(() => new Date().toISOString().slice(11, 16));
+  const classifiedMajorAt = utcFromDateAndTime(classifiedDate, classifiedTime);
+  const fmt = useFmt();
+  const name = useName();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -125,7 +160,7 @@ const RegulatoryCaseSection = ({
     try {
       const result = await call();
       if (result.ok) {
-        onCaseChange(result.value);
+        onCaseChange(result.value, result.people);
       } else {
         setError(result.error);
       }
@@ -157,6 +192,7 @@ const RegulatoryCaseSection = ({
             value={awarenessValue}
             onChange={(e) => setAwarenessInput(String(e.target.value ?? ''))}
           />
+          <TimePreview iso={awarenessValue} />
           <Button
             appearance="primary"
             isDisabled={busy}
@@ -173,7 +209,7 @@ const RegulatoryCaseSection = ({
         <Stack space="space.100">
           <Text>
             Case {regulatoryCase.entityIncidentCode} opened. Awareness:{' '}
-            {fmtUtc(new Date(regulatoryCase.awarenessAt))}. Not classified as major yet.
+            {fmt(regulatoryCase.awarenessAt)}. Not classified as major yet.
           </Text>
           <Text>Select the DORA major-incident criteria that apply:</Text>
           {MAJOR_CRITERIA.map((criterion) => (
@@ -193,11 +229,33 @@ const RegulatoryCaseSection = ({
             placeholder="Why is this a major ICT-related incident?"
             onChange={(e) => setRationale(String(e.target.value ?? ''))}
           />
+          <Label labelFor="classified-date">Classified as major at (UTC)</Label>
+          <Inline space="space.100" alignBlock="center">
+            <DatePicker
+              id="classified-date"
+              value={classifiedDate}
+              dateFormat="YYYY-MM-DD"
+              onChange={(v) => setClassifiedDate(String(v ?? ''))}
+            />
+            <TimePicker
+              id="classified-time"
+              value={classifiedTime}
+              timeIsEditable
+              timeFormat="HH:mm"
+              onChange={(v) => setClassifiedTime(String(v ?? ''))}
+            />
+            <Text>UTC</Text>
+          </Inline>
+          <TimePreview iso={classifiedMajorAt} />
+          <Text>Not before the awareness time and not in the future.</Text>
           <Button
             appearance="primary"
-            isDisabled={busy || criteria.length === 0 || rationale.trim() === ''}
+            isDisabled={busy || criteria.length === 0 || rationale.trim() === '' || classifiedMajorAt === null}
             onClick={() =>
-              run(() => invoke<CaseResult>('classifyAsMajor', { criteria, rationale }) as Promise<CaseResult>)
+              run(
+                () =>
+                  invoke<CaseResult>('classifyAsMajor', { criteria, rationale, classifiedMajorAt }) as Promise<CaseResult>,
+              )
             }
           >
             Classify as major
@@ -208,9 +266,9 @@ const RegulatoryCaseSection = ({
       {state === 'classified' && regulatoryCase?.classification ? (
         <Stack space="space.100">
           <Text>
-            Case {regulatoryCase.entityIncidentCode} classified as major at{' '}
-            {fmtUtc(new Date(regulatoryCase.classification.decidedAt))} by{' '}
-            {regulatoryCase.classification.decidedBy}.
+            Case {regulatoryCase.entityIncidentCode}: aware at {fmt(regulatoryCase.awarenessAt)}, classified as
+            major at {fmt(regulatoryCase.classifiedMajorAt)} by {name(regulatoryCase.classification.decidedBy)}{' '}
+            (recorded {fmt(regulatoryCase.classification.decidedAt)}).
           </Text>
           <Text>
             Criteria: {regulatoryCase.classification.criteria.map(criterionLabel).join('; ')}
@@ -290,6 +348,7 @@ const EvidenceSection = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
+  const fmt = useFmt();
 
   const collect = async () => {
     setBusy(true);
@@ -331,7 +390,7 @@ const EvidenceSection = ({
         <Stack space="space.100">
           <Text>
             <Strong>
-              Evidence ({evidence.items.length} items, collected at {fmtUtc(new Date(evidence.collectedAt))})
+              Evidence ({evidence.items.length} items, collected at {fmt(evidence.collectedAt)})
             </Strong>
             {lastDurationMs !== null ? ` in ${(lastDurationMs / 1000).toFixed(1)} s` : ''}
           </Text>
@@ -400,28 +459,220 @@ const EvidenceRefs = ({ ids, evidence }: { ids: string[]; evidence: Evidence[] }
   </Inline>
 );
 
+const REPORT_STATUS_APPEARANCE: Record<ReportVersion['status'], 'inprogress' | 'success' | 'moved'> = {
+  draft: 'inprogress',
+  approved: 'success',
+  'changes-requested': 'moved',
+};
+
+/** Annex I fields with status, cited evidence and inference notes, then missing information. */
+const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evidence[] }) => (
+  <Stack space="space.150">
+    {REPORT_FIELDS.map(({ key, label, annex }) => {
+      const field = report.body[key] as ReportField<unknown>;
+      return (
+        <Stack key={key} space="space.050">
+          <Inline space="space.100" alignBlock="center">
+            <Strong>
+              {annex} {label}
+            </Strong>
+            <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
+            {field.evidenceIds.length > 0 ? <EvidenceRefs ids={field.evidenceIds} evidence={evidence} /> : null}
+          </Inline>
+          <Text>{fieldValueText(key, field.value)}</Text>
+          {field.status === 'inferred' && field.note ? <Text>Inference: {field.note}</Text> : null}
+        </Stack>
+      );
+    })}
+    {report.body.missingInformation.length > 0 ? (
+      <SectionMessage appearance="warning" title="Missing information">
+        <List type="unordered">
+          {report.body.missingInformation.map((m, i) => (
+            <ListItem key={i}>
+              <Text>{m}</Text>
+            </ListItem>
+          ))}
+        </List>
+      </SectionMessage>
+    ) : null}
+  </Stack>
+);
+
+/**
+ * Certificate of an approved version, with Verify integrity: the resolver
+ * re-reads the version from KVS and recomputes the SHA-256.
+ */
+const Certificate = ({ report }: { report: ReportVersion }) => {
+  const fmt = useFmt();
+  const name = useName();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<VerifyResult | null>(null);
+
+  const verify = async () => {
+    setBusy(true);
+    try {
+      setResult((await invoke<VerifyResult>('verifyReport', { versionId: report.versionId })) as VerifyResult);
+    } catch (e) {
+      setResult({ ok: false, error: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SectionMessage appearance="success" title={`Certificate: initial notification ${report.versionId}`}>
+      <Stack space="space.100">
+        <Text>
+          Approved by <Strong>{name(report.approvedBy)}</Strong> at {fmt(report.approvedAt)}
+        </Text>
+        <Text>SHA-256 (select to copy):</Text>
+        <Code>{report.hash ?? 'missing'}</Code>
+        <Text>Previous approved hash:</Text>
+        <Code>{report.prevHash ?? 'null (first approved version)'}</Code>
+        <Inline space="space.100" alignBlock="center">
+          <Button isDisabled={busy} onClick={verify}>
+            Verify integrity
+          </Button>
+          {busy ? <Spinner size="small" label="Verifying" /> : null}
+        </Inline>
+        {result && !result.ok ? <Text>Verification failed to run: {result.error}</Text> : null}
+        {result && result.ok && result.value.verified ? (
+          <Text>✅ Verified: the stored content still hashes to {result.value.computedHash.slice(0, 16)}…</Text>
+        ) : null}
+        {result && result.ok && !result.value.verified ? (
+          <Stack space="space.050">
+            <Text>❌ Mismatch</Text>
+            <Text>Recomputed: {result.value.computedHash}</Text>
+            {result.value.mismatchedFields.length > 0 ? (
+              <Text>Changed since approval: {result.value.mismatchedFields.join(', ')}</Text>
+            ) : null}
+            {!result.value.prevHashMatches ? (
+              <Text>prevHash no longer matches the previous approved version.</Text>
+            ) : null}
+          </Stack>
+        ) : null}
+      </Stack>
+    </SectionMessage>
+  );
+};
+
+/** Approve (with the unknown-field acknowledgement) or Request changes (with a reason). */
+const ReviewControls = ({
+  report,
+  onReviewed,
+}: {
+  report: ReportVersion;
+  onReviewed: (version: ReportVersion, people: Record<string, string>, warning?: string) => void;
+}) => {
+  const unknown = statusCounts(report.body).unknown;
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [requesting, setRequesting] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (name: 'approveReport' | 'requestReportChanges', payload: Record<string, unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = (await invoke<ApproveResult>(name, { versionId: report.versionId, ...payload })) as ApproveResult;
+      if (r.ok) onReviewed(r.value, r.people, r.warning);
+      else setError(r.error);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Stack space="space.100">
+      {error ? (
+        <SectionMessage appearance="error" title={error === FOUR_EYES_MESSAGE ? 'Not allowed' : 'Review failed'}>
+          <Text>{error}</Text>
+        </SectionMessage>
+      ) : null}
+      {unknown > 0 ? (
+        <Checkbox
+          label={`I acknowledge ${unknown} fields are unknown and will be reported later`}
+          value="acknowledge-unknown"
+          isChecked={acknowledged}
+          onChange={(e) => setAcknowledged(e.target.checked === true)}
+        />
+      ) : null}
+      {requesting ? (
+        <Stack space="space.100">
+          <Label labelFor="changes-reason">Reason for requesting changes</Label>
+          <TextArea
+            id="changes-reason"
+            name="reason"
+            value={reason}
+            placeholder="What must change before this can be approved?"
+            onChange={(e) => setReason(String(e.target.value ?? ''))}
+          />
+        </Stack>
+      ) : null}
+      <Inline space="space.100" alignBlock="center">
+        <Button
+          appearance="primary"
+          isDisabled={busy || requesting || (unknown > 0 && !acknowledged)}
+          onClick={() => run('approveReport', { acknowledgedUnknown: unknown > 0 && acknowledged ? unknown : 0 })}
+        >
+          Approve
+        </Button>
+        {requesting ? (
+          <>
+            <Button
+              appearance="warning"
+              isDisabled={busy || reason.trim() === ''}
+              onClick={() => run('requestReportChanges', { reason })}
+            >
+              Send change request
+            </Button>
+            <Button appearance="subtle" isDisabled={busy} onClick={() => setRequesting(false)}>
+              Cancel
+            </Button>
+          </>
+        ) : (
+          <Button isDisabled={busy} onClick={() => setRequesting(true)}>
+            Request changes
+          </Button>
+        )}
+        {busy ? <Spinner size="small" label="Saving review" /> : null}
+      </Inline>
+    </Stack>
+  );
+};
+
 /**
  * Regulatory report, shown once evidence is collected:
- *   no draft -> how to draft with Rovo, or Generate skeleton (no AI)
- *   draft    -> Annex I fields with status, cited evidence and missing information
+ *   no draft / changes requested -> how to draft with Rovo, or Generate skeleton (no AI)
+ *   draft    -> fields + Approve / Request changes (four-eyes rule enforced by the resolver)
+ *   approved -> fields + certificate (hash chain) + Verify integrity
  */
 const ReportSection = ({
   report,
+  approvedReport,
   evidence,
   onReportChange,
 }: {
   report: ReportVersion | null;
+  approvedReport: ReportVersion | null;
   evidence: Evidence[];
-  onReportChange: (version: ReportVersion | null) => void;
+  onReportChange: (version: ReportVersion | null, people?: Record<string, string>) => void;
 }) => {
+  const fmt = useFmt();
+  const name = useName();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
 
-  const run = async (name: 'generateSkeleton' | 'getReport') => {
+  const run = async (call: 'generateSkeleton' | 'getReport') => {
     setBusy(true);
     setError(null);
+    setWarning(null);
     try {
-      const result = (await invoke<ReportResult>(name)) as ReportResult;
+      const result = (await invoke<ReportResult>(call)) as ReportResult;
       if (result.ok) onReportChange(result.value);
       else setError(result.error);
     } catch (e) {
@@ -431,75 +682,77 @@ const ReportSection = ({
     }
   };
 
-  const reload = (
-    <Inline space="space.100" alignBlock="center">
-      <Button isDisabled={busy} onClick={() => run('getReport')}>
-        Reload report
-      </Button>
-      {busy ? <Spinner size="small" label="Loading report" /> : null}
-    </Inline>
-  );
+  const canDraft = report === null || report.status === 'changes-requested';
+  const drafter =
+    report?.draftedBy === 'rovo-agent'
+      ? `Rovo agent, requested by ${name(report.requestedBy ?? report.createdBy)}`
+      : `skeleton generator, triggered by ${name(report?.createdBy)}`;
 
   return (
-    <Stack space="space.100">
+    <Stack space="space.150">
       {error ? (
         <SectionMessage appearance="error" title="Report action failed">
           <Text>{error}</Text>
         </SectionMessage>
       ) : null}
+      {warning ? (
+        <SectionMessage appearance="warning">
+          <Text>{warning}</Text>
+        </SectionMessage>
+      ) : null}
 
-      {report === null ? (
-        <Stack space="space.100">
-          <Text>
-            Open Rovo → DORA Reporting Officer → "Draft the DORA initial notification", then reload. Without Rovo,
-            generate a skeleton: fields that can be determined from the case are filled, the rest are marked unknown.
-          </Text>
-          <Inline space="space.100" alignBlock="center">
-            <Button isDisabled={busy} onClick={() => run('generateSkeleton')}>
-              Generate skeleton
-            </Button>
-            <Button appearance="subtle" isDisabled={busy} onClick={() => run('getReport')}>
-              Reload report
-            </Button>
-            {busy ? <Spinner size="small" label="Working" /> : null}
-          </Inline>
-        </Stack>
-      ) : (
+      {report ? (
         <Stack space="space.150">
+          <Inline space="space.100" alignBlock="center">
+            <Strong>Initial notification {report.versionId}</Strong>
+            <Lozenge appearance={REPORT_STATUS_APPEARANCE[report.status]}>{report.status}</Lozenge>
+          </Inline>
           <Text>
-            <Strong>Initial notification {report.versionId}</Strong> ({report.status}, drafted by {report.draftedBy}{' '}
-            at {fmtUtc(new Date(report.createdAt))})
+            Drafted by {drafter} at {fmt(report.createdAt)}
           </Text>
-          {REPORT_FIELDS.map(({ key, label, annex }) => {
-            const field = report.body[key] as ReportField<unknown>;
-            return (
-              <Stack key={key} space="space.050">
-                <Inline space="space.100" alignBlock="center">
-                  <Strong>
-                    {annex} {label}
-                  </Strong>
-                  <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
-                  {field.evidenceIds.length > 0 ? <EvidenceRefs ids={field.evidenceIds} evidence={evidence} /> : null}
-                </Inline>
-                <Text>{fieldValueText(key, field.value)}</Text>
-                {field.status === 'inferred' && field.note ? <Text>Inference: {field.note}</Text> : null}
-              </Stack>
-            );
-          })}
-          {report.body.missingInformation.length > 0 ? (
-            <SectionMessage appearance="warning" title="Missing information">
-              <List type="unordered">
-                {report.body.missingInformation.map((m, i) => (
-                  <ListItem key={i}>
-                    <Text>{m}</Text>
-                  </ListItem>
-                ))}
-              </List>
+          {report.status === 'changes-requested' && report.review ? (
+            <SectionMessage appearance="warning" title="Changes requested">
+              <Text>
+                {name(report.review.reviewer)} at {fmt(report.review.reviewedAt)}: {report.review.reason}
+              </Text>
             </SectionMessage>
           ) : null}
-          {reload}
+          <ReportBody report={report} evidence={evidence} />
+          {report.status === 'approved' ? <Certificate report={report} /> : null}
+          {report.status === 'draft' ? (
+            <ReviewControls
+              report={report}
+              onReviewed={(version, people, w) => {
+                setWarning(w ?? null);
+                onReportChange(version, people);
+              }}
+            />
+          ) : null}
         </Stack>
-      )}
+      ) : null}
+
+      {approvedReport && approvedReport.versionId !== report?.versionId ? (
+        <Certificate report={approvedReport} />
+      ) : null}
+
+      {canDraft ? (
+        <Text>
+          {report ? 'Draft a new version: ' : ''}Open Rovo → DORA Reporting Officer → "Draft the DORA initial
+          notification", then reload. Without Rovo, generate a skeleton: fields that can be determined from the case
+          are filled, the rest are marked unknown.
+        </Text>
+      ) : null}
+      <Inline space="space.100" alignBlock="center">
+        {canDraft ? (
+          <Button isDisabled={busy} onClick={() => run('generateSkeleton')}>
+            Generate skeleton
+          </Button>
+        ) : null}
+        <Button appearance="subtle" isDisabled={busy} onClick={() => run('getReport')}>
+          Reload report
+        </Button>
+        {busy ? <Spinner size="small" label="Working" /> : null}
+      </Inline>
     </Stack>
   );
 };
@@ -540,9 +793,12 @@ const App = () => {
   if (fatal) return <ErrorBox title="Resolver call failed" error={fatal} />;
   if (!data) return <Spinner label="Loading incident" />;
 
-  const { incident, regulatoryCase, runbooks, evidence, report } = data;
+  const { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone, people } = data;
   const classified = regulatoryCase.ok && panelState(regulatoryCase.value) === 'classified';
+  const addPeople = (prev: PanelData, more?: Record<string, string>): PanelData =>
+    more ? { ...prev, people: { ...prev.people, ...more } } : prev;
   return (
+    <Display.Provider value={{ timeZone, people }}>
     <Stack space="space.200">
       <Heading size="small">Incident</Heading>
       {incident.ok ? (
@@ -551,7 +807,10 @@ const App = () => {
             <Strong>{incident.value.key}</Strong> {incident.value.summary}
           </Text>
           <Text>Priority: {incident.value.priority ?? 'none'}</Text>
-          <Text>Created: {incident.value.created}</Text>
+          <Text>
+            Created:{' '}
+            {formatDualIso(parseJiraDateTime(incident.value.created)?.toISOString() ?? incident.value.created, timeZone)}
+          </Text>
         </Stack>
       ) : (
         <ErrorBox title="Could not read the issue" error={incident.error} />
@@ -563,8 +822,8 @@ const App = () => {
           incident={incident.value}
           regulatoryCase={regulatoryCase.value}
           now={now}
-          onCaseChange={(updated) =>
-            setData((prev) => (prev ? { ...prev, regulatoryCase: { ok: true, value: updated } } : prev))
+          onCaseChange={(updated, more) =>
+            setData((prev) => (prev ? addPeople({ ...prev, regulatoryCase: { ok: true, value: updated } }, more) : prev))
           }
         />
       ) : (
@@ -593,9 +852,23 @@ const App = () => {
               {report.ok ? (
                 <ReportSection
                   report={report.value}
+                  approvedReport={approvedReport.ok ? approvedReport.value : null}
                   evidence={evidence.value.items}
-                  onReportChange={(version) =>
-                    setData((prev) => (prev ? { ...prev, report: { ok: true, value: version } } : prev))
+                  onReportChange={(version, more) =>
+                    setData((prev) =>
+                      prev
+                        ? addPeople(
+                            {
+                              ...prev,
+                              report: { ok: true, value: version },
+                              ...(version?.status === 'approved'
+                                ? { approvedReport: { ok: true as const, value: version } }
+                                : {}),
+                            },
+                            more,
+                          )
+                        : prev,
+                    )
                   }
                 />
               ) : (
@@ -609,6 +882,7 @@ const App = () => {
       <Heading size="small">Runbooks</Heading>
       {runbooks.ok ? <Runbooks runbooks={runbooks.value} /> : <ErrorBox title="Could not read Confluence" error={runbooks.error} />}
     </Stack>
+    </Display.Provider>
   );
 };
 

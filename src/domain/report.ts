@@ -12,8 +12,12 @@ import type { RegulatoryCase } from './regulatoryCase';
 
 export {
   REPORT_FIELDS,
+  requesterOf,
+  statusCounts,
   type DraftedBy,
   type FieldStatus,
+  type ReportReview,
+  type ReportStatus,
   type InitialNotification,
   type ReportField,
   type ReportFieldKey,
@@ -22,7 +26,6 @@ export {
 import {
   REPORT_FIELDS,
   type DraftedBy,
-  type FieldStatus,
   type InitialNotification,
   type ReportField,
   type ReportFieldKey,
@@ -257,12 +260,19 @@ export function nextVersionId(existing: readonly string[]): string {
   return `v${max + 1}`;
 }
 
+export interface Drafter {
+  /** accountId of the user who triggered the draft. */
+  createdBy?: string;
+  /** Rovo drafts: accountId of the user who called save-report-draft. */
+  requestedBy?: string;
+}
+
 export function newReportVersion(
   versionId: string,
   body: InitialNotification,
   draftedBy: DraftedBy,
   createdAt: string,
-  createdBy?: string,
+  drafter: Drafter = {},
 ): ReportVersion {
   return {
     versionId,
@@ -270,15 +280,9 @@ export function newReportVersion(
     body,
     status: 'draft',
     draftedBy,
-    ...(createdBy ? { createdBy } : {}),
+    ...(drafter.createdBy ? { createdBy: drafter.createdBy } : {}),
+    ...(drafter.requestedBy ? { requestedBy: drafter.requestedBy } : {}),
     createdAt,
     prevHash: null,
   };
-}
-
-/** Counts for the agent's closing summary and the panel. */
-export function statusCounts(body: InitialNotification): Record<FieldStatus, number> {
-  const counts: Record<FieldStatus, number> = { verified: 0, inferred: 0, unknown: 0 };
-  for (const { key } of REPORT_FIELDS) counts[(body[key] as ReportField<unknown>).status]++;
-  return counts;
 }

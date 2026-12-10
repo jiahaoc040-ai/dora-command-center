@@ -1,0 +1,200 @@
+/**
+ * Review flow through the resolvers with Forge mocked: skeleton -> four-eyes
+ * refusal -> approval (hash, chain, Jira comment) -> verify -> tamper.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const store = new Map<string, unknown>();
+const definitions = new Map<string, (req: { payload?: unknown; context: unknown }) => Promise<unknown>>();
+const posted: Array<{ path: string; body: unknown }> = [];
+let commentStatus = 201;
+
+vi.mock('@forge/kvs', () => ({
+  kvs: {
+    get: vi.fn(async (k: string) => structuredClone(store.get(k))),
+    set: vi.fn(async (k: string, v: unknown) => void store.set(k, structuredClone(v))),
+    transact: () => {
+      const writes: Array<[string, unknown]> = [];
+      const tx = {
+        set: (k: string, v: unknown) => (writes.push([k, v]), tx),
+        execute: async () => void writes.forEach(([k, v]) => store.set(k, structuredClone(v))),
+      };
+      return tx;
+    },
+  },
+}));
+
+vi.mock('@forge/resolver', () => ({
+  default: class {
+    define(name: string, fn: (req: { payload?: unknown; context: unknown }) => Promise<unknown>) {
+      definitions.set(name, fn);
+    }
+    getDefinitions() {
+      return () => undefined;
+    }
+  },
+}));
+
+vi.mock('@forge/api', () => {
+  const names: Record<string, string> = { 'acc-drafter': 'Dana Drafter', 'acc-approver': 'Alex Approver' };
+  const requestJira = async (r: { value: string }, init?: { method?: string; body?: string }) => {
+    const [path, query = ''] = r.value.split('?');
+    if (init?.method === 'POST') {
+      posted.push({ path, body: JSON.parse(init.body ?? 'null') });
+      return { ok: commentStatus < 300, status: commentStatus, json: async () => ({ id: '30001' }), text: async () => 'denied' };
+    }
+    if (path === '/rest/api/3/user') {
+      const id = new URLSearchParams(query).get('accountId') ?? '';
+      const name = names[id];
+      return { ok: !!name, status: name ? 200 : 404, json: async () => ({ displayName: name }), text: async () => '' };
+    }
+    return { ok: false, status: 404, json: async () => ({}), text: async () => 'not found' };
+  };
+  const route = (strings: TemplateStringsArray, ...values: unknown[]) => ({
+    value: strings.reduce((acc, s, i) => acc + s + (i < values.length ? encodeURIComponent(String(values[i])) : ''), ''),
+  });
+  const client = { requestJira, requestConfluence: requestJira };
+  return { default: { asUser: () => client, asApp: () => client }, route };
+});
+
+const ctx = (accountId: string) => ({ accountId, extension: { issue: { key: 'NBOPS-1' } } });
+const call = async <T>(name: string, accountId: string, payload?: unknown) =>
+  (await definitions.get(name)!({ payload, context: ctx(accountId) })) as T;
+
+type Version = { versionId: string; status: string; hash?: string; prevHash: string | null; approvedBy?: string; body: Record<string, { value: unknown }> };
+type Res = { ok: boolean; error?: string; value?: Version; warning?: string; people?: Record<string, string> };
+
+const classifiedCase = {
+  issueKey: 'NBOPS-1',
+  entityIncidentCode: 'NB-NBOPS-1',
+  entity: { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' },
+  awarenessAt: '2026-12-10T09:12:00.000Z',
+  classifiedMajorAt: '2026-12-10T09:40:00.000Z',
+  classification: { criteria: ['critical-services'], decidedBy: 'acc-drafter', decidedAt: '2026-12-10T09:41:00.000Z', rationale: 'r' },
+};
+const evidence = {
+  collectedAt: '2026-12-10T09:50:00.000Z',
+  collectedBy: 'acc-drafter',
+  warnings: [],
+  items: [{ id: 'E1', source: 'jira-issue', ref: 'NBOPS-1', url: '/browse/NBOPS-1', title: 'NBOPS-1: Cards down', excerpt: 'Declines', capturedAt: 'x', contentHash: 'h' }],
+};
+
+beforeEach(async () => {
+  store.clear();
+  posted.length = 0;
+  commentStatus = 201;
+  process.env.ENTITY_TIMEZONE = 'Europe/Berlin';
+  store.set('case:NBOPS-1', classifiedCase);
+  store.set('evidence:NBOPS-1', evidence);
+  if (definitions.size === 0) await import('./index');
+});
+
+const skeleton = async () => (await call<Res>('generateSkeleton', 'acc-drafter')).value!;
+
+describe('review flow', () => {
+  it('the drafter cannot approve (four-eyes), another user can, and the hash is commented', async () => {
+    const v1 = await skeleton();
+    expect(v1.status).toBe('draft');
+
+    const self = await call<Res>('approveReport', 'acc-drafter', { versionId: 'v1', acknowledgedUnknown: 5 });
+    expect(self).toEqual({ ok: false, error: 'Four-eyes rule: the person who requested this draft cannot approve it.' });
+
+    const noAck = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 0 });
+    expect(noAck.error).toMatch(/Acknowledge that 5 fields are unknown/);
+
+    const ok = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    expect(ok.ok).toBe(true);
+    expect(ok.warning).toBeUndefined();
+    expect(ok.value).toMatchObject({ status: 'approved', approvedBy: 'acc-approver', prevHash: null });
+    expect(ok.value!.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(ok.people).toEqual({ 'acc-drafter': 'Dana Drafter', 'acc-approver': 'Alex Approver' });
+    expect(store.get('report:NBOPS-1:v1')).toEqual(ok.value);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0].path).toBe('/rest/api/3/issue/NBOPS-1/comment');
+    const text = JSON.stringify(posted[0].body);
+    expect(text).toMatch(
+      new RegExp(`DORA initial notification v1 approved by Alex Approver at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC \\(.*CET\\)\\. SHA-256: ${ok.value!.hash}`),
+    );
+
+    // Approved versions are immutable.
+    const again = await call<Res>('requestReportChanges', 'acc-approver', { versionId: 'v1', reason: 'late' });
+    expect(again).toEqual({ ok: false, error: 'Version v1 is approved and cannot be changed.' });
+  });
+
+  it('verify: intact, then tampered in KVS', async () => {
+    await skeleton();
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    const verified = await call<{ ok: boolean; value: { verified: boolean; mismatchedFields: string[] } }>('verifyReport', 'acc-x', { versionId: 'v1' });
+    expect(verified.value).toMatchObject({ verified: true, mismatchedFields: [] });
+
+    const stored = store.get('report:NBOPS-1:v1') as Version;
+    stored.body.description.value = 'edited after approval';
+    const tampered = await call<{ ok: boolean; value: { verified: boolean; mismatchedFields: string[] } }>('verifyReport', 'acc-x', { versionId: 'v1' });
+    expect(tampered.value).toMatchObject({ verified: false, mismatchedFields: ['body.description'] });
+  });
+
+  it('request changes, redraft, approve: the second approval chains to the first', async () => {
+    await skeleton();
+    expect((await call<Res>('requestReportChanges', 'acc-approver', { versionId: 'v1', reason: '' })).error).toMatch(/reason/);
+    const sent = await call<Res>('requestReportChanges', 'acc-approver', { versionId: 'v1', reason: 'Add Member States' });
+    expect(sent.value!.status).toBe('changes-requested');
+
+    const v2 = await skeleton();
+    expect(v2.versionId).toBe('v2');
+    const a2 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 5 });
+    expect(a2.value!.prevHash).toBeNull();
+
+    const v3 = await skeleton();
+    expect(v3.versionId).toBe('v3');
+    // An older draft cannot be approved once a newer version exists.
+    expect((await call<Res>('approveReport', 'acc-approver', { versionId: 'v2' })).error).toBe(
+      'Only the latest version (v3) can be reviewed.',
+    );
+    const a3 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v3', acknowledgedUnknown: 5 });
+    expect(a3.value!.prevHash).toBe(a2.value!.hash);
+
+    const panel = (await definitions.get('getPanelData')!({ context: ctx('acc-approver') })) as {
+      approvedReport: { value: Version };
+      timeZone: string;
+      people: Record<string, string>;
+    };
+    expect(panel.approvedReport.value.versionId).toBe('v3');
+    expect(panel.timeZone).toBe('Europe/Berlin');
+    expect(panel.people['acc-approver']).toBe('Alex Approver');
+  });
+
+  it('a failed Jira comment does not undo the approval', async () => {
+    await skeleton();
+    commentStatus = 403;
+    const r = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    expect(r.ok).toBe(true);
+    expect(r.warning).toMatch(/comment could not be added/);
+    expect((store.get('report:NBOPS-1:v1') as Version).status).toBe('approved');
+  });
+
+  it('unknown accountIds fall back to the id', async () => {
+    await call<Res>('generateSkeleton', 'acc-nobody');
+    const panel = (await definitions.get('getPanelData')!({ context: ctx('acc-x') })) as { people: Record<string, string> };
+    expect(panel.people['acc-nobody']).toBeUndefined();
+  });
+});
+
+describe('classifyAsMajor with classifiedMajorAt', () => {
+  it('rejects a time before awareness, stores a valid one', async () => {
+    store.set('case:NBOPS-1', { ...classifiedCase, classification: undefined, classifiedMajorAt: undefined });
+    const before = await call<Res>('classifyAsMajor', 'acc-drafter', {
+      criteria: ['critical-services'],
+      rationale: 'r',
+      classifiedMajorAt: '2026-12-10T09:00:00.000Z',
+    });
+    expect(before.error).toMatch(/before the awareness time/);
+    const ok = await call<{ ok: boolean; value: { classifiedMajorAt: string }; people: Record<string, string> }>(
+      'classifyAsMajor',
+      'acc-drafter',
+      { criteria: ['critical-services'], rationale: 'r', classifiedMajorAt: '2026-12-10T09:40:00.000Z' },
+    );
+    expect(ok.value.classifiedMajorAt).toBe('2026-12-10T09:40:00.000Z');
+    expect(ok.people).toEqual({ 'acc-drafter': 'Dana Drafter' });
+  });
+});

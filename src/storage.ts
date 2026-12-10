@@ -9,6 +9,7 @@ import {
   newReportVersion,
   nextVersionId,
   reportKey,
+  type Drafter,
   type DraftedBy,
   type InitialNotification,
   type ReportVersion,
@@ -56,11 +57,11 @@ export async function saveReportVersion(
   regulatoryCase: RegulatoryCase,
   body: InitialNotification,
   draftedBy: DraftedBy,
-  createdBy?: string,
+  drafter: Drafter,
 ): Promise<ReportVersion> {
   const existing = regulatoryCase.reportVersionIds ?? [];
   const versionId = nextVersionId(existing);
-  const version = newReportVersion(versionId, body, draftedBy, new Date().toISOString(), createdBy);
+  const version = newReportVersion(versionId, body, draftedBy, new Date().toISOString(), drafter);
   const updatedCase: RegulatoryCase = { ...regulatoryCase, reportVersionIds: [...existing, versionId] };
   await kvs
     .transact()
@@ -69,3 +70,28 @@ export async function saveReportVersion(
     .execute();
   return version;
 }
+
+export async function getReportVersion(issueKey: string, versionId: string): Promise<ReportVersion | null> {
+  return (await kvs.get<ReportVersion>(reportKey(issueKey, versionId))) ?? null;
+}
+
+/** Writes a reviewed version. Callers only pass versions that were drafts (approved ones are never rewritten). */
+export async function putReportVersion(issueKey: string, version: ReportVersion): Promise<void> {
+  await kvs.set(reportKey(issueKey, version.versionId), version);
+}
+
+/** The newest approved version created before versionId (or before the end, when versionId is omitted). */
+export async function previousApproved(
+  issueKey: string,
+  regulatoryCase: RegulatoryCase,
+  versionId?: string,
+): Promise<ReportVersion | null> {
+  const ids = regulatoryCase.reportVersionIds ?? [];
+  const end = versionId === undefined ? ids.length : ids.indexOf(versionId);
+  for (let i = end - 1; i >= 0; i--) {
+    const v = await getReportVersion(issueKey, ids[i]);
+    if (v?.status === 'approved') return v;
+  }
+  return null;
+}
+

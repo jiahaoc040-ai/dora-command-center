@@ -233,13 +233,14 @@ describe('versions', () => {
 
   it('newReportVersion is a draft with no previous hash', () => {
     const body = generateSkeleton(classifiedCase(), []) as InitialNotification;
-    expect(newReportVersion('v1', body, 'rovo-agent', '2026-12-10T10:30:00.000Z', 'acc-1')).toEqual({
+    expect(newReportVersion('v1', body, 'rovo-agent', '2026-12-10T10:30:00.000Z', { createdBy: 'acc-1', requestedBy: 'acc-1' })).toEqual({
       versionId: 'v1',
       kind: 'initial',
       body,
       status: 'draft',
       draftedBy: 'rovo-agent',
       createdBy: 'acc-1',
+      requestedBy: 'acc-1',
       createdAt: '2026-12-10T10:30:00.000Z',
       prevHash: null,
     });

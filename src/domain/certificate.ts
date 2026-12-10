@@ -1,0 +1,108 @@
+/**
+ * Approval certificate: canonical JSON and SHA-256 over
+ * { body, approvedBy, approvedAt, prevHash }, chained per case through
+ * prevHash. Server-side only (node:crypto).
+ */
+import { createHash } from 'node:crypto';
+import type { InitialNotification, ReportVersion } from './reportFields';
+
+/**
+ * JSON with object keys sorted recursively (UTF-16 code unit order) and no
+ * whitespace, so equal content always gives the same string. Follows
+ * JSON.stringify for everything else: undefined object members are dropped,
+ * undefined array items become null.
+ */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError('Non-finite number in canonical JSON');
+    if (typeof value === 'bigint' || typeof value === 'function' || typeof value === 'symbol') {
+      throw new TypeError(`Unsupported type in canonical JSON: ${typeof value}`);
+    }
+    return value === undefined ? 'null' : JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const members = Object.keys(obj)
+    .sort()
+    .filter((k) => obj[k] !== undefined)
+    .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`);
+  return `{${members.join(',')}}`;
+}
+
+export const sha256Hex = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
+
+export interface CertificateInput {
+  body: InitialNotification;
+  approvedBy: string;
+  approvedAt: string;
+  prevHash: string | null;
+}
+
+export const certificateHash = (input: CertificateInput): string => sha256Hex(canonicalJson(input));
+
+/** One hash per body field plus approvedBy / approvedAt / prevHash. */
+export function certificateFieldHashes(input: CertificateInput): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input.body)) out[`body.${k}`] = sha256Hex(canonicalJson(v));
+  out.approvedBy = sha256Hex(canonicalJson(input.approvedBy));
+  out.approvedAt = sha256Hex(canonicalJson(input.approvedAt));
+  out.prevHash = sha256Hex(canonicalJson(input.prevHash));
+  return out;
+}
+
+/** The approved version of a draft. The caller has checked the four-eyes rule. */
+export function approveVersion(
+  draft: ReportVersion,
+  approvedBy: string,
+  approvedAt: string,
+  prevHash: string | null,
+): ReportVersion {
+  const input: CertificateInput = { body: draft.body, approvedBy, approvedAt, prevHash };
+  return {
+    ...draft,
+    status: 'approved',
+    approvedBy,
+    approvedAt,
+    prevHash,
+    hash: certificateHash(input),
+    fieldHashes: certificateFieldHashes(input),
+  };
+}
+
+export interface VerifyOutcome {
+  verified: boolean;
+  storedHash: string | null;
+  computedHash: string;
+  /** Parts whose hash differs from the one recorded at approval. */
+  mismatchedFields: string[];
+  /** Whether prevHash still equals the stored hash of the previous approved version. */
+  prevHashMatches: boolean;
+}
+
+/**
+ * Recomputes the hash of an approved version as read back from storage.
+ * expectedPrevHash: the stored hash of the previous approved version (null if none).
+ */
+export function verifyVersion(v: ReportVersion, expectedPrevHash: string | null): VerifyOutcome {
+  const input: CertificateInput = {
+    body: v.body,
+    approvedBy: v.approvedBy ?? '',
+    approvedAt: v.approvedAt ?? '',
+    prevHash: v.prevHash ?? null,
+  };
+  const computedHash = certificateHash(input);
+  const now = certificateFieldHashes(input);
+  const then = v.fieldHashes ?? {};
+  const mismatchedFields = v.fieldHashes
+    ? [...new Set([...Object.keys(then), ...Object.keys(now)])].filter((k) => then[k] !== now[k]).sort()
+    : [];
+  const prevHashMatches = (v.prevHash ?? null) === expectedPrevHash;
+  const storedHash = v.hash ?? null;
+  return {
+    verified: storedHash === computedHash && prevHashMatches,
+    storedHash,
+    computedHash,
+    mismatchedFields,
+    prevHashMatches,
+  };
+}
