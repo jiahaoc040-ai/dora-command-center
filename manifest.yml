@@ -104,9 +104,7 @@ app:
     name: nodejs24.x
   # app.rovo (tag, description, keywords) is required for apps with rovo:skill from 2027-01-05
   # (https://developer.atlassian.com/platform/forge/manifest-reference/#rovo-metadata).
-  # Forge CLI 16.1.0 / @forge/manifest 13.10.0 still rejects it ("app should NOT have additional
-  # property 'rovo'"), so it is commented out here and enabled on branch app-rovo. Uncomment once
-  # forge lint accepts it. On this branch it is enabled, to test with your local forge lint:
+  # Local forge lint: no issues. If forge deploy rejects it, comment this block out again.
   rovo:
     tag: dcc
     description: Drafts and verifies DORA major ICT incident notifications from Jira evidence

@@ -82,9 +82,10 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   both are checked by unit tests).
 - To use it: open the incident, click **Chat** in the top navigation, open the agent selector,
   **Browse agents**, pick **DORA Reporting Officer**. Rovo must be activated for the organization.
-- `app.rovo` (tag, description, keywords) becomes required for apps with `rovo:skill` on
-  2027-01-05; Forge CLI 16.1.0 still rejects it (`app should NOT have additional property 'rovo'`),
-  so it is commented out in `manifest.yml` and enabled on branch `app-rovo` for testing.
+- `app.rovo` (tag `dcc`, description, keywords) is set; it becomes required for apps with
+  `rovo:skill` on 2027-01-05. `forge lint` accepts it; the validator bundled with
+  `@forge/manifest` 13.10.0 used offline in CI-less checks still reports
+  `app should NOT have additional property 'rovo'`.
 
 No Jira custom fields are required; classification state lives entirely in KVS.
 
