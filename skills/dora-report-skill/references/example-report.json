@@ -1,0 +1,30 @@
+{
+  "kind": "initial",
+  "incidentReferenceCode": { "value": "EXAMPLE-BANK-2026-0007", "evidenceIds": [], "status": "verified", "note": "Set from the regulatory case record" },
+  "detectedAt": { "value": "2026-11-03T08:12:00.000Z", "evidenceIds": [], "status": "verified", "note": "Set from the regulatory case record" },
+  "classifiedMajorAt": { "value": "2026-11-03T10:40:00.000Z", "evidenceIds": [], "status": "verified", "note": "Set from the regulatory case record" },
+  "description": {
+    "value": "Card authorisation service unavailable: card payments at the point of sale and online were declined between 08:05 and 09:50 UTC after a failed TLS certificate rotation on the authorisation gateway.",
+    "evidenceIds": ["E1", "E3"],
+    "status": "verified"
+  },
+  "classificationCriteria": { "value": ["clients-transactions", "critical-services"], "evidenceIds": [], "status": "verified", "note": "Set from the regulatory case record" },
+  "geographicalSpread": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "discovery": {
+    "value": "Detected by automated monitoring: an alert on the authorisation error rate paged the on-call engineer.",
+    "evidenceIds": ["E2"],
+    "status": "verified"
+  },
+  "originatesFromThirdParty": {
+    "value": false,
+    "evidenceIds": ["E3"],
+    "status": "inferred",
+    "note": "E3 attributes the outage to the entity's own certificate rotation and names no external provider."
+  },
+  "bcpActivated": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "otherInformation": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "missingInformation": [
+    "Member States affected (Annex I 2.6): no evidence lists affected countries; ask the payments service owner for the card issuing markets impacted.",
+    "Business continuity plan activated (Annex I 2.9): not stated in the evidence; ask the business continuity manager whether the BCP was invoked."
+  ]
+}

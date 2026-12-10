@@ -1,0 +1,274 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { classifyAsMajor, openCase, type RegulatoryCase } from './regulatoryCase';
+import {
+  BACKEND_FIELDS,
+  completeMissingInformation,
+  generateSkeleton,
+  nextVersionId,
+  newReportVersion,
+  reportJsonSchema,
+  reportKey,
+  statusCounts,
+  validateReportDraft,
+  type InitialNotification,
+} from './report';
+
+const entity = { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' };
+
+function classifiedCase(): RegulatoryCase {
+  const open = openCase({
+    issueKey: 'NBOPS-1',
+    awarenessAt: '2026-12-10T09:12:00Z',
+    entity,
+    entityIncidentCode: 'NB-NBOPS-1',
+    now: new Date('2026-12-10T09:40:00Z'),
+  });
+  return classifyAsMajor(open, {
+    criteria: ['critical-services', 'clients-transactions'],
+    rationale: 'Card payments unavailable.',
+    decidedBy: 'account-123',
+    now: new Date('2026-12-10T10:00:00Z'),
+  });
+}
+
+const ctx = () => ({ regulatoryCase: classifiedCase(), evidenceIds: new Set(['E1', 'E2', 'E3', 'E4']) });
+
+const unknown = { value: null, evidenceIds: [], status: 'unknown' as const };
+
+/** A valid agent draft without the backend fields. */
+function agentDraft(): Record<string, unknown> {
+  return {
+    kind: 'initial',
+    description: { value: 'Card authorisation down', evidenceIds: ['E1'], status: 'verified' },
+    geographicalSpread: { ...unknown },
+    discovery: { value: 'Monitoring alert', evidenceIds: ['E2'], status: 'verified' },
+    originatesFromThirdParty: { value: false, evidenceIds: ['E3'], status: 'inferred', note: 'E3 names no vendor.' },
+    bcpActivated: { ...unknown },
+    otherInformation: { ...unknown },
+    missingInformation: ['Member States affected: ask the payments service owner.'],
+  };
+}
+
+const expectErrors = (r: ReturnType<typeof validateReportDraft>) => {
+  if (r.ok) throw new Error('expected SCHEMA_INVALID');
+  expect(r.errorCode).toBe('SCHEMA_INVALID');
+  return r.errors;
+};
+
+describe('validateReportDraft: rule 1 (JSON + schema)', () => {
+  it('accepts a valid draft given as a JSON string', () => {
+    const r = validateReportDraft(JSON.stringify(agentDraft()), ctx());
+    expect(r.ok).toBe(true);
+  });
+
+  it('rejects unparseable JSON', () => {
+    const errors = expectErrors(validateReportDraft('{"kind": "initial",', ctx()));
+    expect(errors[0]).toMatch(/not valid JSON/);
+  });
+
+  it('names the path of schema violations', () => {
+    const d = agentDraft();
+    (d.bcpActivated as Record<string, unknown>) = { value: 'yes', evidenceIds: ['E1'], status: 'verified' };
+    delete d.discovery;
+    const errors = expectErrors(validateReportDraft(d, ctx()));
+    expect(errors.some((e) => e.startsWith('bcpActivated.value:'))).toBe(true);
+    expect(errors.some((e) => e.startsWith('discovery:'))).toBe(true);
+  });
+
+  it('rejects an unknown status value', () => {
+    const d = agentDraft();
+    (d.description as Record<string, unknown>).status = 'confirmed';
+    const errors = expectErrors(validateReportDraft(d, ctx()));
+    expect(errors.some((e) => e.startsWith('description.status:'))).toBe(true);
+  });
+});
+
+describe('validateReportDraft: rule 2 (evidence ids exist)', () => {
+  it('rejects ids that are not in the registry and lists the valid ones', () => {
+    const d = agentDraft();
+    (d.description as Record<string, unknown>).evidenceIds = ['E1', 'E9'];
+    const errors = expectErrors(validateReportDraft(d, ctx()));
+    expect(errors).toEqual(['description.evidenceIds: "E9" is not in the evidence registry (valid: E1, E2, E3, E4)']);
+  });
+});
+
+describe('validateReportDraft: rule 3 (status consistency)', () => {
+  it('verified without evidence is rejected', () => {
+    const d = agentDraft();
+    (d.discovery as Record<string, unknown>).evidenceIds = [];
+    expect(expectErrors(validateReportDraft(d, ctx()))).toEqual([
+      'discovery: status "verified" must cite at least one evidence id',
+    ]);
+  });
+
+  it('inferred needs evidence and a note', () => {
+    const d = agentDraft();
+    d.originatesFromThirdParty = { value: true, evidenceIds: [], status: 'inferred' };
+    const errors = expectErrors(validateReportDraft(d, ctx()));
+    expect(errors).toContain('originatesFromThirdParty: status "inferred" must cite at least one evidence id');
+    expect(errors).toContain('originatesFromThirdParty: status "inferred" requires a note explaining the inference');
+  });
+
+  it('verified with a null or empty value is rejected', () => {
+    const d = agentDraft();
+    d.geographicalSpread = { value: [], evidenceIds: ['E1'], status: 'verified' };
+    expect(expectErrors(validateReportDraft(d, ctx()))).toEqual([
+      'geographicalSpread: status "verified" requires a non-empty value; use status "unknown" instead',
+    ]);
+  });
+
+  it('unknown must have value null and no evidence ids', () => {
+    const d = agentDraft();
+    d.bcpActivated = { value: false, evidenceIds: ['E2'], status: 'unknown' };
+    const errors = expectErrors(validateReportDraft(d, ctx()));
+    expect(errors).toEqual([
+      'bcpActivated: status "unknown" requires value null',
+      'bcpActivated: status "unknown" requires an empty evidenceIds list',
+    ]);
+  });
+
+  it('false is a value, not a missing one', () => {
+    const r = validateReportDraft(agentDraft(), ctx());
+    expect(r.ok && r.body.originatesFromThirdParty.value).toBe(false);
+  });
+});
+
+describe('validateReportDraft: rule 4 (backend overwrite)', () => {
+  it('overwrites backend fields sent by the agent', () => {
+    const d = {
+      ...agentDraft(),
+      incidentReferenceCode: { value: 'MADE-UP', evidenceIds: ['E1'], status: 'verified' },
+      detectedAt: { value: '2020-01-01T00:00:00Z', evidenceIds: ['E1'], status: 'verified' },
+      classifiedMajorAt: { value: null, evidenceIds: [], status: 'unknown' },
+      classificationCriteria: { value: ['data-losses'], evidenceIds: ['E1'], status: 'inferred', note: 'x' },
+    };
+    const r = validateReportDraft(d, ctx());
+    if (!r.ok) throw new Error(r.errors.join('\n'));
+    expect(r.body.incidentReferenceCode).toMatchObject({ value: 'NB-NBOPS-1', status: 'verified', evidenceIds: [] });
+    expect(r.body.detectedAt.value).toBe('2026-12-10T09:12:00.000Z');
+    expect(r.body.classifiedMajorAt.value).toBe('2026-12-10T10:00:00.000Z');
+    expect(r.body.classificationCriteria.value).toEqual(['clients-transactions', 'critical-services']);
+  });
+
+  it('fills backend fields the agent left out', () => {
+    const r = validateReportDraft(agentDraft(), ctx());
+    if (!r.ok) throw new Error(r.errors.join('\n'));
+    for (const k of BACKEND_FIELDS) expect(r.body[k].status).toBe('verified');
+  });
+
+  it('does not check evidence ids on backend fields (they are replaced)', () => {
+    const d = { ...agentDraft(), incidentReferenceCode: { value: 'X', evidenceIds: ['E99'], status: 'verified' } };
+    expect(validateReportDraft(d, ctx()).ok).toBe(true);
+  });
+});
+
+describe('rule 5: missingInformation', () => {
+  it('adds unknown fields not already mentioned, keeps agent entries, dedupes', () => {
+    const d = agentDraft();
+    d.missingInformation = [
+      'Member States affected: ask the payments service owner.',
+      '  member states affected: ask the payments service owner. ',
+      'bcpActivated: ask the BCM.',
+    ];
+    const r = validateReportDraft(d, ctx());
+    if (!r.ok) throw new Error(r.errors.join('\n'));
+    expect(r.body.missingInformation).toEqual([
+      'Member States affected: ask the payments service owner.',
+      'bcpActivated: ask the BCM.',
+      'Other information (Annex I 2.10): not supported by collected evidence',
+    ]);
+  });
+
+  it('completeMissingInformation is idempotent', () => {
+    const r = validateReportDraft(agentDraft(), ctx());
+    if (!r.ok) throw new Error('invalid');
+    expect(completeMissingInformation(r.body)).toEqual(r.body.missingInformation);
+  });
+});
+
+describe('generateSkeleton', () => {
+  const evidence = [
+    { id: 'E1', source: 'jira-issue', title: 'NBOPS-1: Card authorisation down', excerpt: 'Declines since 09:05.' },
+    { id: 'E2', source: 'jira-comment', title: 'Comment', excerpt: 'Paged on-call.' },
+  ];
+
+  it('fills backend fields and the description, the rest unknown', () => {
+    const s = generateSkeleton(classifiedCase(), evidence);
+    expect(s.incidentReferenceCode.value).toBe('NB-NBOPS-1');
+    expect(s.description).toMatchObject({
+      value: 'NBOPS-1: Card authorisation down\n\nDeclines since 09:05.',
+      evidenceIds: ['E1'],
+      status: 'verified',
+    });
+    expect(statusCounts(s)).toEqual({ verified: 5, inferred: 0, unknown: 5 });
+    expect(s.missingInformation).toHaveLength(5);
+  });
+
+  it('passes its own validation unchanged', () => {
+    const c = ctx();
+    const s = generateSkeleton(c.regulatoryCase, evidence);
+    const r = validateReportDraft(s, c);
+    expect(r).toEqual({ ok: true, body: s });
+  });
+
+  it('marks the description unknown without an incident evidence item', () => {
+    const s = generateSkeleton(classifiedCase(), evidence.slice(1));
+    expect(s.description.status).toBe('unknown');
+    expect(statusCounts(s).unknown).toBe(6);
+  });
+});
+
+describe('versions', () => {
+  it('nextVersionId continues after the highest vN', () => {
+    expect(nextVersionId([])).toBe('v1');
+    expect(nextVersionId(['v1', 'v2'])).toBe('v3');
+    expect(nextVersionId(['v3', 'v1', 'junk'])).toBe('v4');
+  });
+
+  it('reportKey matches report:{issueKey}:{versionId}', () => {
+    expect(reportKey('NBOPS-1', 'v2')).toBe('report:NBOPS-1:v2');
+  });
+
+  it('newReportVersion is a draft with no previous hash', () => {
+    const body = generateSkeleton(classifiedCase(), []) as InitialNotification;
+    expect(newReportVersion('v1', body, 'rovo-agent', '2026-12-10T10:30:00.000Z', 'acc-1')).toEqual({
+      versionId: 'v1',
+      kind: 'initial',
+      body,
+      status: 'draft',
+      draftedBy: 'rovo-agent',
+      createdBy: 'acc-1',
+      createdAt: '2026-12-10T10:30:00.000Z',
+      prevHash: null,
+    });
+  });
+});
+
+describe('dora-report-skill references', () => {
+  const dir = join(__dirname, '..', '..', 'skills', 'dora-report-skill');
+
+  it('schema.json matches the zod schema', () => {
+    const file = JSON.parse(readFileSync(join(dir, 'references', 'schema.json'), 'utf8'));
+    expect(file).toEqual(reportJsonSchema());
+  });
+
+  it('example-report.json validates against a registry with E1-E4', () => {
+    const example = readFileSync(join(dir, 'references', 'example-report.json'), 'utf8');
+    const r = validateReportDraft(example, ctx());
+    if (!r.ok) throw new Error(r.errors.join('\n'));
+    expect(statusCounts(r.body)).toEqual({ verified: 6, inferred: 1, unknown: 3 });
+  });
+
+  it('SKILL.md frontmatter: name equals the folder, description >= 50 chars, tools listed', () => {
+    const md = readFileSync(join(dir, 'SKILL.md'), 'utf8');
+    const front = /^---\n([\s\S]*?)\n---\n/.exec(md)?.[1] ?? '';
+    const get = (k: string) => new RegExp(`^${k}: (.*)$`, 'm').exec(front)?.[1] ?? '';
+    expect(get('name')).toBe('dora-report-skill');
+    expect(get('description').length).toBeGreaterThanOrEqual(50);
+    expect(get('description').length).toBeLessThanOrEqual(1024);
+    expect(get('allowed-tools').split(' ').sort()).toEqual(['get-case-context', 'save-report-draft']);
+    expect(md.split('\n').length).toBeLessThanOrEqual(500);
+  });
+});

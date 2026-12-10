@@ -58,12 +58,13 @@ export interface EvidenceRecord {
   warnings: EvidenceWarning[];
 }
 
-export const EXCERPT_MAX = 500;
+export const EXCERPT_MAX = 1500;
 export const COMMENT_TITLE_CHARS = 60;
 /**
- * Worst case at these limits (1 + 50 + 20 + 10 + 5 items, every excerpt 500
- * CJK characters) is ~155 KiB, under the 240 KiB KVS value limit with room
- * to spare. At 100 comments it was ~236 KiB, too close to the limit.
+ * Fetch limits. With 1500-character excerpts the worst case (86 items, every
+ * excerpt 1500 CJK characters, ~4.6 KB each) would be ~390 KiB, over the
+ * 240 KiB KVS value limit, so buildEvidence also enforces ITEMS_BUDGET_BYTES
+ * (see fitToBudget) instead of cutting these counts for every incident.
  */
 export const COMMENT_LIMIT = 50;
 export const LINKED_ISSUE_LIMIT = 20;
@@ -75,6 +76,8 @@ export const PINNED_PAGE_LIMIT = 5;
 export const CONFLUENCE_SEARCH_LIMIT = 30;
 /** Forge KVS: 240 KiB per value. */
 export const KVS_VALUE_LIMIT_BYTES = 240 * 1024;
+/** Budget for the items array; the rest of the 240 KiB covers metadata and warnings. */
+export const ITEMS_BUDGET_BYTES = 200 * 1024;
 
 export function evidenceKey(issueKey: string): string {
   return `evidence:${issueKey}`;
@@ -157,6 +160,13 @@ export interface ConfluenceSearchResponse {
   _links?: { base?: string };
 }
 
+/** v2 GET /wiki/api/v2/pages/{id}?body-format=atlas_doc_format (fields we read). */
+export interface ConfluencePageResponse {
+  id: string;
+  title?: string;
+  body?: { atlas_doc_format?: { value?: string; representation?: string } };
+}
+
 export interface LinkedIssueFetch {
   key: string;
   detail: Section<JiraIssueResponse>;
@@ -171,6 +181,8 @@ export interface RawEvidenceSources {
   confluence: Section<ConfluenceSearchResponse>;
   /** Homepage id of RUNBOOK_SPACE_KEY (v2 GET /spaces), excluded from evidence. Omitted = not looked up. */
   spaceHomepageId?: Section<string | null>;
+  /** Page bodies for the selected pages, by page id. Missing or failed: the search excerpt is used. */
+  pageBodies?: Record<string, Section<ConfluencePageResponse>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -207,6 +219,17 @@ export function cleanSearchExcerpt(s: string | undefined): string {
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** Plain text of a v2 page body in atlas_doc_format (its value is an ADF JSON string). */
+export function pageBodyText(page: ConfluencePageResponse): string | null {
+  const value = page.body?.atlas_doc_format?.value;
+  if (typeof value !== 'string') return null;
+  try {
+    return adfToText(JSON.parse(value));
+  } catch {
+    return null;
+  }
 }
 
 /** "MM/DD HH:mm UTC" from a Jira datetime; the raw string if it cannot be parsed. */
@@ -344,25 +367,91 @@ export function buildEvidence(
   }
   if (raw.confluence.ok) {
     for (const r of selectRelevantPages(raw.confluence.value.results, homepageId)) {
+      const id = r.content!.id;
+      // Page body (up to EXCERPT_MAX); the short search excerpt only as a fallback.
+      const body = raw.pageBodies?.[id];
+      let text = body?.ok ? pageBodyText(body.value) : null;
+      if (text === null) {
+        if (body && !body.ok) {
+          warnings.push({ source: 'confluence-page', ref: id, message: `Page body unavailable, search excerpt used: ${body.error}` });
+        } else if (body?.ok) {
+          warnings.push({ source: 'confluence-page', ref: id, message: 'Page body could not be read, search excerpt used' });
+        }
+        text = cleanSearchExcerpt(r.excerpt);
+      }
       drafts.push({
         source: 'confluence-page',
-        ref: r.content!.id,
+        ref: id,
         url: confluencePath(r.content!._links?.webui ?? r.url ?? ''),
-        title: r.content!.title ?? r.title ?? r.content!.id,
-        excerpt: truncateChars(cleanSearchExcerpt(r.excerpt)),
+        title: r.content!.title ?? r.title ?? id,
+        excerpt: truncateChars(text),
       });
     }
   } else {
     warnings.push({ source: 'confluence-page', message: raw.confluence.error });
   }
 
-  const items = drafts.map((d, i) => ({
+  const fitted = fitToBudget(drafts);
+  warnings.push(...fitted.warnings);
+
+  const items = fitted.drafts.map((d, i) => ({
     id: `E${i + 1}`,
     ...d,
     capturedAt,
     contentHash: contentHash(d.title, d.excerpt),
   }));
   return { items, warnings };
+}
+
+/** Serialized size of an item once id, capturedAt and contentHash are added. */
+function draftBytes(d: Draft): number {
+  // id (~6) + capturedAt (24) + contentHash (64) + their keys and quotes ≈ 140 bytes.
+  return Buffer.byteLength(JSON.stringify(d), 'utf8') + 140;
+}
+
+/**
+ * Keeps the items within ITEMS_BUDGET_BYTES so the record always fits one KVS
+ * value. Drops, until it fits: the least relevant Confluence pages (last
+ * first), then the newest comments, then the last linked issues. The incident
+ * itself is never dropped. One warning per source that lost items.
+ */
+export function fitToBudget(
+  drafts: Draft[],
+  budget = ITEMS_BUDGET_BYTES,
+): { drafts: Draft[]; warnings: EvidenceWarning[] } {
+  const kept = [...drafts];
+  let total = kept.reduce((n, d) => n + draftBytes(d), 0);
+  const dropped: Partial<Record<EvidenceSource, number>> = {};
+  const order: EvidenceSource[] = ['confluence-page', 'jira-comment', 'jira-linked-issue'];
+  for (const source of order) {
+    while (total > budget) {
+      // Comments are oldest-first and pages most-relevant-first, so the last one is the one to drop.
+      let idx = -1;
+      for (let i = kept.length - 1; i >= 0; i--) {
+        if (kept[i].source === source) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx === -1) break;
+      total -= draftBytes(kept[idx]);
+      kept.splice(idx, 1);
+      dropped[source] = (dropped[source] ?? 0) + 1;
+    }
+  }
+  const label: Record<EvidenceSource, string> = {
+    'confluence-page': 'least relevant Confluence pages',
+    'jira-comment': 'newest comments',
+    'jira-linked-issue': 'linked issues',
+    'jira-issue': 'incident',
+  };
+  const warnings = order
+    .filter((s) => dropped[s])
+    .map((s) => ({
+      source: s,
+      message: `${dropped[s]} ${label[s]} omitted to stay within the ${Math.round(KVS_VALUE_LIMIT_BYTES / 1024)} KiB storage limit`,
+    }));
+  return { drafts: kept, warnings };
 }
 
 // ---------------------------------------------------------------------------

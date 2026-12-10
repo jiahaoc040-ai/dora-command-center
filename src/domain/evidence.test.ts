@@ -19,6 +19,9 @@ import {
   selectRelevantPages,
   shortUtc,
   truncateChars,
+  fitToBudget,
+  pageBodyText,
+  type ConfluencePageResponse,
   type ConfluenceSearchResponse,
   type ConfluenceSearchResult,
   type EvidenceRecord,
@@ -184,13 +187,14 @@ describe('buildEvidence: transformation', () => {
     expect(e6.excerpt).toBe('Step 1: check the gateway & failover');
   });
 
-  it('caps every excerpt at 500 characters, counting CJK and emoji as one each', () => {
-    const long = '事故'.repeat(400) + '🔥'.repeat(10); // 810 code points
+  it('caps every excerpt at 1500 characters, counting CJK and emoji as one each', () => {
+    expect(EXCERPT_MAX).toBe(1500);
+    const long = '事故'.repeat(1000) + '🔥'.repeat(10); // 2010 code points
     const raw = allOk();
     raw.issue = { ok: true, value: { ...incident, fields: { ...incident.fields, description: long } } };
     const [e1] = build(raw).items;
     expect(Array.from(e1.excerpt)).toHaveLength(EXCERPT_MAX);
-    expect(e1.excerpt).toBe('事故'.repeat(250));
+    expect(e1.excerpt).toBe('事故'.repeat(750));
   });
 
   it('handles an issue with no description, links or comments', () => {
@@ -222,6 +226,40 @@ describe('comment titles', () => {
   it('flattens newlines and counts CJK as one character each', () => {
     const t = commentTitle('A', '2026-12-12T08:15:00Z', `第一行\n${'字'.repeat(70)}`);
     expect(t).toBe(`A · 12/12 08:15 UTC — "第一行 ${'字'.repeat(56)}…"`);
+  });
+});
+
+describe('Confluence page bodies', () => {
+  const body = (id: string, ...paragraphs: string[]): ConfluencePageResponse => ({
+    id,
+    body: { atlas_doc_format: { representation: 'atlas_doc_format', value: JSON.stringify(adf(...paragraphs)) } },
+  });
+
+  it('uses the page body (ADF -> text) instead of the short search excerpt', () => {
+    const raw = allOk();
+    raw.pageBodies = { '98001': { ok: true, value: body('98001', 'Step 1: fail over the gateway.', 'Step 2: notify the regulator.') } };
+    const e6 = build(raw).items[5];
+    expect(e6.excerpt).toBe('Step 1: fail over the gateway.\nStep 2: notify the regulator.');
+  });
+
+  it('falls back to the search excerpt with a warning when the body cannot be read', () => {
+    const raw = allOk();
+    raw.pageBodies = {
+      '98001': { ok: false, error: 'HTTP 403' },
+      '98002': { ok: true, value: { id: '98002', body: { atlas_doc_format: { value: '{not json' } } } },
+    };
+    const { items, warnings } = build(raw);
+    expect(items[5].excerpt).toBe('Step 1: check the gateway & failover');
+    expect(items[6].excerpt).toBe('Components');
+    expect(warnings).toEqual([
+      { source: 'confluence-page', ref: '98001', message: 'Page body unavailable, search excerpt used: HTTP 403' },
+      { source: 'confluence-page', ref: '98002', message: 'Page body could not be read, search excerpt used' },
+    ]);
+  });
+
+  it('pageBodyText returns null without an atlas_doc_format body', () => {
+    expect(pageBodyText({ id: '1' })).toBeNull();
+    expect(pageBodyText(body('1', 'a'))).toBe('a');
   });
 });
 
@@ -422,17 +460,63 @@ describe('helpers', () => {
     expect(size).toBeLessThan(240 * 1024);
   });
 
-  it('worst case at the fetch limits still fits one KVS value with headroom', () => {
-    const item = {
-      id: 'E100', source: 'jira-comment' as const, ref: '1234567', url: '/browse/NBOPS-1?focusedCommentId=1234567',
-      title: `Someone With A Long Name · 12/12 08:15 UTC — "${'事'.repeat(60)}…"`,
-      excerpt: '事'.repeat(500), capturedAt: AT, contentHash: 'f'.repeat(64), status: 'Waiting for support',
+  it('worst case at the fetch limits is trimmed to fit one KVS value', () => {
+    // Every source at its fetch limit, every excerpt 1500 CJK characters (~4.6 KB per item).
+    const cjk = (n: number) => '事'.repeat(n);
+    const raw: RawEvidenceSources = {
+      issue: { ok: true, value: { ...incident, fields: { ...incident.fields, description: cjk(2000) } } },
+      comments: {
+        ok: true,
+        value: {
+          total: COMMENT_LIMIT,
+          comments: Array.from({ length: COMMENT_LIMIT }, (_, i) => ({
+            id: String(30000 + i),
+            author: { displayName: 'Someone With A Long Name' },
+            body: cjk(2000),
+            created: `2026-12-12T${String(8 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000+0000`,
+          })),
+        },
+      },
+      linkedIssues: Array.from({ length: LINKED_ISSUE_LIMIT }, (_, i) => ({
+        key: `PAY-${i}`,
+        detail: { ok: true as const, value: linkedDetail(`PAY-${i}`, cjk(80), 'Waiting for support', cjk(2000)) },
+      })),
+      confluence: {
+        ok: true,
+        value: {
+          results: Array.from({ length: CONFLUENCE_PAGE_LIMIT + PINNED_PAGE_LIMIT }, (_, i) =>
+            page(`p${i}`, i < PINNED_PAGE_LIMIT ? `Runbook ${i}` : `Note ${i}`, 100 - i, cjk(2000)),
+          ),
+        },
+      },
     };
-    const count = 1 + COMMENT_LIMIT + LINKED_ISSUE_LIMIT + CONFLUENCE_PAGE_LIMIT + PINNED_PAGE_LIMIT;
-    const items = Array.from({ length: count }, () => item);
-    expect(recordSizeBytes({ collectedAt: AT, collectedBy: 'acc-1', items, warnings: [] })).toBeLessThan(
-      KVS_VALUE_LIMIT_BYTES * 0.75,
-    );
+    const { items, warnings } = build(raw);
+    const size = recordSizeBytes({ collectedAt: AT, collectedBy: 'acc-1', items, warnings });
+    expect(size).toBeLessThan(KVS_VALUE_LIMIT_BYTES);
+    // The incident and the oldest comments survive; pages go first.
+    expect(items[0].source).toBe('jira-issue');
+    expect(items[1].ref).toBe('30000');
+    expect(items.some((e) => e.source === 'confluence-page')).toBe(false);
+    expect(warnings.map((w) => w.message)).toEqual([
+      '15 least relevant Confluence pages omitted to stay within the 240 KiB storage limit',
+      expect.stringMatching(/^\d+ newest comments omitted to stay within the 240 KiB storage limit$/),
+    ]);
+  });
+
+  it('fitToBudget keeps everything when under budget', () => {
+    const { items, warnings } = build(allOk());
+    expect(items).toHaveLength(7);
+    expect(warnings).toEqual([]);
+  });
+
+  it('fitToBudget drops least relevant pages first, then newest comments', () => {
+    const d = (source: 'jira-issue' | 'jira-comment' | 'confluence-page', ref: string) => ({
+      source, ref, url: '/x', title: ref, excerpt: 'x'.repeat(400),
+    });
+    const drafts = [d('jira-issue', 'I'), d('jira-comment', 'c1'), d('jira-comment', 'c2'), d('confluence-page', 'p1'), d('confluence-page', 'p2')];
+    const one = Buffer.byteLength(JSON.stringify(drafts[1]), 'utf8') + 140;
+    expect(fitToBudget(drafts, one * 4).drafts.map((x) => x.ref)).toEqual(['I', 'c1', 'c2', 'p1']);
+    expect(fitToBudget(drafts, one * 2).drafts.map((x) => x.ref)).toEqual(['I', 'c1']);
   });
 });
 

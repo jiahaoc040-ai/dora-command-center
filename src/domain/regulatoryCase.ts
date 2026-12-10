@@ -54,6 +54,8 @@ export interface RegulatoryCase {
   /** ISO 8601 UTC; set when classified as major (same instant as decidedAt). */
   classifiedMajorAt?: string;
   classification?: Classification;
+  /** Report versions in creation order (report:{issueKey}:{versionId}). */
+  reportVersionIds?: string[];
 }
 
 export type PanelState = 'no-case' | 'open' | 'classified';

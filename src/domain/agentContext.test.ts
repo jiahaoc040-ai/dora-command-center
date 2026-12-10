@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import { buildCaseContext, resolveIssueKey } from './agentContext';
+import type { EvidenceRecord } from './evidence';
+import { classifyAsMajor, openCase } from './regulatoryCase';
+
+describe('resolveIssueKey', () => {
+  it('prefers the issue in context over the LLM input', () => {
+    expect(resolveIssueKey({ issueKey: 'OTHER-9', context: { jira: { issueKey: 'NBOPS-1' } } })).toEqual({
+      issueKey: 'NBOPS-1',
+      source: 'context',
+    });
+  });
+
+  it('falls back to the browse URL when the context issueKey is not a key', () => {
+    const payload = { context: { jira: { issueKey: 10071, url: 'https://x.atlassian.net/browse/NBOPS-12?focused=1' } } };
+    expect(resolveIssueKey(payload)).toEqual({ issueKey: 'NBOPS-12', source: 'context' });
+  });
+
+  it('uses the input only without an issue in context', () => {
+    expect(resolveIssueKey({ issueKey: ' nbops-3 ', context: {} })).toEqual({ issueKey: 'NBOPS-3', source: 'input' });
+  });
+
+  it('returns null without a usable key', () => {
+    expect(resolveIssueKey({ issueKey: 'not a key' })).toBeNull();
+    expect(resolveIssueKey(undefined)).toBeNull();
+  });
+});
+
+describe('buildCaseContext', () => {
+  const entity = { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' };
+  const open = openCase({
+    issueKey: 'NBOPS-1',
+    awarenessAt: '2026-12-10T09:12:00Z',
+    entity,
+    entityIncidentCode: 'NB-NBOPS-1',
+    now: new Date('2026-12-10T09:40:00Z'),
+  });
+  const classified = classifyAsMajor(open, {
+    criteria: ['critical-services'],
+    rationale: 'Card payments unavailable.',
+    decidedBy: 'acc',
+    now: new Date('2026-12-10T10:00:00Z'),
+  });
+  const evidence: EvidenceRecord = {
+    collectedAt: '2026-12-10T10:05:00.000Z',
+    collectedBy: 'acc',
+    items: [
+      {
+        id: 'E1',
+        source: 'jira-issue',
+        ref: 'NBOPS-1',
+        url: '/browse/NBOPS-1',
+        title: 'NBOPS-1: Card authorisation down',
+        excerpt: 'Declines since 09:05.',
+        capturedAt: '2026-12-10T10:05:00.000Z',
+        contentHash: 'abc',
+      },
+    ],
+    warnings: [{ source: 'confluence-page', message: 'Search failed: 403' }],
+  };
+
+  it('returns structured errors when the case is not ready', () => {
+    expect(buildCaseContext('NBOPS-1', null, evidence)).toMatchObject({ ok: false, errorCode: 'CASE_NOT_OPEN' });
+    expect(buildCaseContext('NBOPS-1', open, evidence)).toMatchObject({ ok: false, errorCode: 'CASE_NOT_CLASSIFIED' });
+    expect(buildCaseContext('NBOPS-1', classified, null)).toMatchObject({
+      ok: false,
+      errorCode: 'EVIDENCE_NOT_COLLECTED',
+    });
+    expect(buildCaseContext('NBOPS-1', classified, { ...evidence, items: [] })).toMatchObject({
+      errorCode: 'EVIDENCE_NOT_COLLECTED',
+    });
+  });
+
+  it('returns the case, deadlines and evidence', () => {
+    const r = buildCaseContext('NBOPS-1', { ...classified, reportVersionIds: ['v1', 'v2'] }, evidence);
+    if (!r.ok) throw new Error(r.message);
+    expect(r.case.classification.criteria).toEqual([{ id: 'critical-services', label: 'Critical services affected' }]);
+    // Initial: 4h after classification, capped at 24h after awareness.
+    expect(r.deadlines.initial).toBe('2026-12-10T14:00:00.000Z');
+    expect(r.evidence.items).toEqual([
+      {
+        id: 'E1',
+        source: 'jira-issue',
+        title: 'NBOPS-1: Card authorisation down',
+        url: '/browse/NBOPS-1',
+        excerpt: 'Declines since 09:05.',
+      },
+    ]);
+    expect(r.evidence.warnings).toEqual(['confluence-page: Search failed: 403']);
+    expect(r.backendSetFields).toEqual(['incidentReferenceCode', 'detectedAt', 'classifiedMajorAt', 'classificationCriteria']);
+    expect(r.latestReportVersionId).toBe('v2');
+  });
+});

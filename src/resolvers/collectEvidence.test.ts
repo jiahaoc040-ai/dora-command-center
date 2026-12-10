@@ -16,6 +16,14 @@ vi.mock('@forge/kvs', () => ({
   kvs: {
     get: vi.fn(async (k: string) => store.get(k)),
     set: vi.fn(async (k: string, v: unknown) => void store.set(k, v)),
+    transact: () => {
+      const writes: Array<[string, unknown]> = [];
+      const tx = {
+        set: (k: string, v: unknown) => (writes.push([k, v]), tx),
+        execute: async () => void writes.forEach(([k, v]) => store.set(k, v)),
+      };
+      return tx;
+    },
   },
 }));
 
@@ -97,6 +105,11 @@ function happyResponses(): Record<string, [number, unknown]> {
       ],
     }],
     '/wiki/api/v2/spaces': [200, { results: [{ id: '123', key: 'PAYENG', homepageId: '90000' }] }],
+    '/wiki/api/v2/pages/98001': [200, {
+      id: '98001',
+      title: 'Card Runbook',
+      body: { atlas_doc_format: { representation: 'atlas_doc_format', value: JSON.stringify(text('Restart the card gateway pods, then check the auth error rate.')) } },
+    }],
   };
 }
 
@@ -160,6 +173,7 @@ describe('collectEvidence resolver', () => {
     const pages = r.value!.items.filter((e) => e.source === 'confluence-page');
     expect(pages.map((p) => p.ref)).toEqual(['98001']);
     expect(pages[0].url).toBe('/wiki/spaces/PAYENG/pages/98001');
+    expect(requested).toContain('/wiki/api/v2/pages/98001?body-format=atlas_doc_format');
     expect(r.value!.items.every((e) => e.url.startsWith('/'))).toBe(true);
   });
 
@@ -217,5 +231,59 @@ describe('collectEvidence resolver', () => {
     const r = await collect({ ...context, accountId: undefined });
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/accountId/);
+  });
+});
+
+describe('confluence page bodies', () => {
+  it('uses the full page body as the excerpt', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    const r = await collect();
+    const page = r.value!.items.find((e) => e.source === 'confluence-page') as unknown as { excerpt: string };
+    expect(page.excerpt).toBe('Restart the card gateway pods, then check the auth error rate.');
+  });
+
+  it('falls back to the search excerpt with a warning when the body cannot be read', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    delete responses['/wiki/api/v2/pages/98001'];
+    const r = await collect();
+    const page = r.value!.items.find((e) => e.source === 'confluence-page') as unknown as { excerpt: string };
+    expect(page.excerpt).toBe('Steps');
+    expect(r.value!.warnings).toEqual([
+      expect.objectContaining({ source: 'confluence-page', ref: '98001', message: expect.stringMatching(/search excerpt used/) }),
+    ]);
+  });
+});
+
+describe('report resolvers', () => {
+  type ReportRes = { ok: boolean; error?: string; value?: { versionId: string; draftedBy: string; createdBy?: string; body: { description: { status: string } } } | null };
+
+  it('generateSkeleton refuses before evidence is collected', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    const r = (await definitions.get('generateSkeleton')!({ context })) as ReportRes;
+    expect(r).toEqual({ ok: false, error: 'Collect evidence before drafting a report' });
+  });
+
+  it('generateSkeleton stores v1, appends it to the case, and getPanelData/getReport return it', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    await collect();
+    const r = (await definitions.get('generateSkeleton')!({ context })) as ReportRes;
+    expect(r.ok).toBe(true);
+    expect(r.value).toMatchObject({ versionId: 'v1', draftedBy: 'skeleton-generator', createdBy: 'acc-123' });
+    expect(r.value!.body.description.status).toBe('verified');
+    expect(store.get('report:NBOPS-1:v1')).toEqual(r.value);
+    expect((store.get('case:NBOPS-1') as { reportVersionIds: string[] }).reportVersionIds).toEqual(['v1']);
+
+    const again = (await definitions.get('generateSkeleton')!({ context })) as ReportRes;
+    expect(again.value!.versionId).toBe('v2');
+
+    const data = (await definitions.get('getPanelData')!({ context })) as { report: ReportRes };
+    expect(data.report.value!.versionId).toBe('v2');
+    const latest = (await definitions.get('getReport')!({ context })) as ReportRes;
+    expect(latest.value!.versionId).toBe('v2');
+  });
+
+  it('getReport returns null when nothing has been drafted', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    expect(await definitions.get('getReport')!({ context })).toEqual({ ok: true, value: null });
   });
 });

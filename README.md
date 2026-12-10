@@ -1,6 +1,7 @@
 # DORA Command Center
 
-A Forge app (UI Kit, TypeScript) with one `jira:issuePanel` and one resolver. The panel shows:
+A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a Rovo agent
+(**DORA Reporting Officer**) with two actions and one skill. The panel shows:
 - the JSM incident's summary, created time, and priority
 - the regulatory case for the incident, stored in Forge KVS under `case:{issueKey}`:
   1. no case yet: confirm the awareness time (defaults to issue creation, editable) and
@@ -13,8 +14,10 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel` and one resolver. Th
 - once classified as major, the **Evidence registry** (KVS key `evidence:{issueKey}`):
   **Collect evidence** snapshots the incident (summary + description), each comment,
   each linked issue (key, summary, status, description), and the Confluence pages in
-  `RUNBOOK_SPACE_KEY` relevant to the incident (title, URL, search excerpt). Each item gets an
-  id (E1, E2...), a 500-character excerpt (expandable in the panel) and a SHA-256
+  `RUNBOOK_SPACE_KEY` relevant to the incident (title, URL, page body read with
+  `GET /wiki/api/v2/pages/{id}?body-format=atlas_doc_format` and converted to plain text; the
+  search excerpt is used, with a warning, when the body cannot be read). Each item gets an
+  id (E1, E2...), a 1,500-character excerpt (expandable in the panel) and a SHA-256
   `contentHash` of `title + "\n" + excerpt`. **Refresh evidence** overwrites the snapshot.
   Sources the user cannot read are listed as warnings and the rest is still stored; a
   collection that yields nothing never overwrites an earlier snapshot.
@@ -26,8 +29,39 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel` and one resolver. Th
   - Links are site-relative (`/browse/KEY`, `/wiki/...`); UI Kit `Link` resolves them
     against the site. Records stored before this used api.atlassian.com links and are
     repaired when read (hashes unchanged).
-  - Limits: 50 comments, 20 linked issues, 10 + 5 pages (worst case ~155 KiB of the
-    240 KiB KVS value limit).
+  - Limits: 50 comments, 20 linked issues, 10 + 5 pages. With 1,500-character excerpts the
+    worst case exceeds the 240 KiB KVS value limit, so items are trimmed to a 200 KiB budget,
+    least relevant first (Confluence pages, then newest comments, then linked issues; never
+    the incident), with a warning saying how many were omitted.
+- once evidence is collected, the **Regulatory report** (initial notification, DORA Annex I
+  fields 2.1-2.10): each field with its value, status (verified / inferred / unknown), the
+  evidence ids it cites (linked to the source) and, for inferred fields, the reasoning; the
+  missing information list at the bottom. With no draft yet, the panel points to Rovo or offers
+  **Generate skeleton**: a no-AI draft where the case-record fields and the incident
+  description are verified and the rest is unknown.
+
+### Rovo: DORA Reporting Officer
+
+- `get-case-context` (GET): case summary, the three deadlines and the evidence registry, read
+  from KVS only. Returns `{ ok: false, errorCode, message }` when there is no case, it is not
+  classified, or no evidence is collected.
+- `save-report-draft` (CREATE, `reportJson`): validated with zod (`src/domain/report.ts`):
+  evidence ids must exist; verified / inferred cite at least one id (inferred also needs a
+  `note`); unknown has `value: null` and no ids; `incidentReferenceCode`, `detectedAt`,
+  `classifiedMajorAt` and `classificationCriteria` are overwritten from the case; unknown fields
+  are added to `missingInformation`. Saved under `report:{issueKey}:{versionId}` (v1, v2...) and
+  appended to `case.reportVersionIds` in one KVS transaction. Errors come back as
+  `{ ok: false, errorCode: 'SCHEMA_INVALID', errors }` for the agent to fix.
+- The issue comes from the Rovo invocation context. An `issueKey` input is only a fallback and
+  is checked with the Authorize API (`BROWSE_PROJECTS`) before use.
+- Prompt: `rovo/prompts/dora-reporting-officer.txt`. Skill: `skills/dora-report-skill`
+  (`SKILL.md`, `references/schema.json` generated from the zod schema, `references/example-report.json`;
+  both are checked by unit tests).
+- To use it: open the incident, click **Chat** in the top navigation, open the agent selector,
+  **Browse agents**, pick **DORA Reporting Officer**. Rovo must be activated for the organization.
+- `app.rovo` (tag, description, keywords) becomes required for apps with `rovo:skill` on
+  2027-01-05; Forge CLI 16.1.0 still rejects it (`app should NOT have additional property 'rovo'`),
+  so it is not in the manifest yet.
 
 No Jira custom fields are required; classification state lives entirely in KVS.
 
@@ -60,17 +94,26 @@ forge variables set ENTITY_MEMBER_STATE DE
 
 Open an incident, click the app button above Activity, and approve the
 "Allow access" prompt the first time (the resolver calls the APIs with `asUser()`).
-Adding a scope (`storage:app` on Day 2, `read:space:confluence` on Day 3.1) is a major
-version change: deploy with `forge deploy --approve MAJOR_VERSION_RULE`, then upgrade the
-installation (`forge install --upgrade -p jira --site <you>.atlassian.net`).
+Adding a scope (`storage:app` on Day 2, `read:space:confluence` on Day 3.1,
+`read:page:confluence` and `read:permission:jira` on Day 4) is a major version change: deploy
+with `forge deploy --approve MAJOR_VERSION_RULE`, then upgrade both installations
+(`forge install --upgrade -p jira --site <you>.atlassian.net` and
+`forge install --upgrade -p confluence --site <you>.atlassian.net`).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `manifest.yml` | issue panel, resolver, scopes, Jira + Confluence compatibility |
+| `manifest.yml` | issue panel, resolver, Rovo agent / actions / skill, scopes, Jira + Confluence compatibility |
 | `src/index.ts` | function entry (`index.handler`) |
-| `src/resolvers/index.ts` | `getPanelData`, `openRegulatoryCase`, `classifyAsMajor`, `collectEvidence`: fetch + KVS only |
+| `src/resolvers/index.ts` | `getPanelData`, `openRegulatoryCase`, `classifyAsMajor`, `collectEvidence`, `generateSkeleton`, `getReport` |
+| `src/rovo/actions.ts` | Rovo action handlers `getCaseContext`, `saveReportDraft` |
+| `src/storage.ts` | KVS reads/writes shared by resolvers and actions |
+| `src/domain/report.ts` | report schema (zod), validation, backend overwrite, skeleton, versions |
+| `src/domain/reportFields.ts` | report types and Annex I labels (no zod, used by the panel) |
+| `src/domain/agentContext.ts` | issue resolution for actions, `get-case-context` response |
+| `rovo/prompts/` | agent prompt |
+| `skills/dora-report-skill/` | Rovo skill: `SKILL.md`, JSON schema, example report |
 | `src/frontend/index.tsx` | UI Kit panel (case state machine) |
 | `src/domain/deadlines.ts` | pure deadline engine (UTC) |
 | `src/domain/regulatoryCase.ts` | pure case lifecycle: open -> classify as major, validation |

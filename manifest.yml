@@ -7,12 +7,73 @@ modules:
       render: native
       title: DORA Command Center
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  rovo:agent:
+    - key: dora-reporting-officer
+      name: DORA Reporting Officer
+      description: Drafts the DORA initial notification for a major ICT incident from the regulatory case and its collected evidence, citing evidence for every field.
+      prompt: resource:agent-prompts;dora-reporting-officer.txt
+      conversationStarters:
+        - Draft the DORA initial notification for this incident
+        - What evidence is still missing?
+        - Explain which classification criteria are met
+      actions:
+        - get-case-context
+        - save-report-draft
+      skills:
+        - dora-report-skill
+  rovo:skill:
+    - key: dora-report-skill
+      source:
+        dir: skills/dora-report-skill
+      dependencies:
+        tools:
+          - get-case-context
+          - save-report-draft
+  action:
+    - key: get-case-context
+      name: Get DORA case context
+      function: get-case-context-fn
+      actionVerb: GET
+      description: >-
+        Returns the DORA regulatory case of the Jira incident in context: classification, the three
+        reporting deadlines and the collected evidence (id, source, title, url, excerpt). Call it first.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: Key of the incident issue, e.g. PAY-123. Only needed when no issue is open in context.
+    - key: save-report-draft
+      name: Save DORA report draft
+      function: save-report-draft-fn
+      actionVerb: CREATE
+      description: >-
+        Validates a DORA initial notification draft (JSON) against the report schema and the collected
+        evidence, and saves it as a new draft version on the regulatory case. Returns the version id,
+        or SCHEMA_INVALID with the list of errors to fix.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: Key of the incident issue. Only needed when no issue is open in context.
+        reportJson:
+          title: Report JSON
+          type: string
+          required: true
+          description: The complete initial notification as a JSON string matching the dora-report-skill schema.
   function:
     - key: resolver
       handler: index.handler
+    - key: get-case-context-fn
+      handler: index.getCaseContext
+    - key: save-report-draft-fn
+      handler: index.saveReportDraft
 resources:
   - key: main
     path: src/frontend/index.tsx
+  - key: agent-prompts
+    path: rovo/prompts
 permissions:
   scopes:
     # GET /rest/api/3/issue/{key}               (Jira REST v3: Classic scope read:jira-work)
@@ -22,6 +83,13 @@ permissions:
     # GET /wiki/api/v2/spaces?keys=...           (Confluence REST v2: read:space:confluence)
     # Only to read the space homepageId, so the homepage is not taken as evidence.
     - read:space:confluence
+    # GET /wiki/api/v2/pages/{id}?body-format=atlas_doc_format  (Confluence REST v2: read:page:confluence)
+    # Full page body for evidence excerpts (search excerpts are too short).
+    - read:page:confluence
+    # Authorize API authorize().onJira(...) -> POST /rest/api/3/permissions/check (read:permission:jira)
+    # Only when a Rovo action receives an issueKey input instead of the issue context:
+    # action inputs are untrusted, so BROWSE_PROJECTS is checked for the calling user.
+    - read:permission:jira
     # RegulatoryCase records in Forge KVS (key case:{issueKey})
     - storage:app
 app:

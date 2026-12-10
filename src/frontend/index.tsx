@@ -23,6 +23,7 @@ import { invoke } from '@forge/bridge';
 import { computeDeadlines, formatRemaining, msRemaining } from '../domain/deadlines';
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
+import { REPORT_FIELDS } from '../domain/reportFields';
 import type {
   CaseResult,
   Evidence,
@@ -30,8 +31,12 @@ import type {
   EvidenceResult,
   EvidenceSource,
   IncidentInfo,
+  FieldStatus,
   PanelData,
   RegulatoryCase,
+  ReportField,
+  ReportResult,
+  ReportVersion,
   RunbookLink,
 } from '../shared/types';
 
@@ -362,6 +367,143 @@ const EvidenceSection = ({
   );
 };
 
+const FIELD_STATUS_APPEARANCE: Record<FieldStatus, 'success' | 'moved' | 'default'> = {
+  verified: 'success',
+  inferred: 'moved',
+  unknown: 'default',
+};
+
+const fieldValueText = (key: string, value: ReportField<unknown>['value']): string => {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (Array.isArray(value)) {
+    const items = key === 'classificationCriteria' ? value.map((v) => criterionLabel(v as MajorCriterionId)) : value;
+    return items.length > 0 ? items.join('; ') : '—';
+  }
+  return String(value);
+};
+
+/** Cited evidence ids, each linking to the evidence source with its title as tooltip. */
+const EvidenceRefs = ({ ids, evidence }: { ids: string[]; evidence: Evidence[] }) => (
+  <Inline space="space.050" alignBlock="center">
+    {ids.map((id) => {
+      const e = evidence.find((x) => x.id === id);
+      if (!e?.url) return <Code key={id}>{id}</Code>;
+      return (
+        <Tooltip key={id} content={e.title}>
+          <Link href={e.url} openNewTab>
+            {id}
+          </Link>
+        </Tooltip>
+      );
+    })}
+  </Inline>
+);
+
+/**
+ * Regulatory report, shown once evidence is collected:
+ *   no draft -> how to draft with Rovo, or Generate skeleton (no AI)
+ *   draft    -> Annex I fields with status, cited evidence and missing information
+ */
+const ReportSection = ({
+  report,
+  evidence,
+  onReportChange,
+}: {
+  report: ReportVersion | null;
+  evidence: Evidence[];
+  onReportChange: (version: ReportVersion | null) => void;
+}) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (name: 'generateSkeleton' | 'getReport') => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = (await invoke<ReportResult>(name)) as ReportResult;
+      if (result.ok) onReportChange(result.value);
+      else setError(result.error);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reload = (
+    <Inline space="space.100" alignBlock="center">
+      <Button isDisabled={busy} onClick={() => run('getReport')}>
+        Reload report
+      </Button>
+      {busy ? <Spinner size="small" label="Loading report" /> : null}
+    </Inline>
+  );
+
+  return (
+    <Stack space="space.100">
+      {error ? (
+        <SectionMessage appearance="error" title="Report action failed">
+          <Text>{error}</Text>
+        </SectionMessage>
+      ) : null}
+
+      {report === null ? (
+        <Stack space="space.100">
+          <Text>
+            Open Rovo → DORA Reporting Officer → "Draft the DORA initial notification", then reload. Without Rovo,
+            generate a skeleton: fields that can be determined from the case are filled, the rest are marked unknown.
+          </Text>
+          <Inline space="space.100" alignBlock="center">
+            <Button isDisabled={busy} onClick={() => run('generateSkeleton')}>
+              Generate skeleton
+            </Button>
+            <Button appearance="subtle" isDisabled={busy} onClick={() => run('getReport')}>
+              Reload report
+            </Button>
+            {busy ? <Spinner size="small" label="Working" /> : null}
+          </Inline>
+        </Stack>
+      ) : (
+        <Stack space="space.150">
+          <Text>
+            <Strong>Initial notification {report.versionId}</Strong> ({report.status}, drafted by {report.draftedBy}{' '}
+            at {fmtUtc(new Date(report.createdAt))})
+          </Text>
+          {REPORT_FIELDS.map(({ key, label, annex }) => {
+            const field = report.body[key] as ReportField<unknown>;
+            return (
+              <Stack key={key} space="space.050">
+                <Inline space="space.100" alignBlock="center">
+                  <Strong>
+                    {annex} {label}
+                  </Strong>
+                  <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
+                  {field.evidenceIds.length > 0 ? <EvidenceRefs ids={field.evidenceIds} evidence={evidence} /> : null}
+                </Inline>
+                <Text>{fieldValueText(key, field.value)}</Text>
+                {field.status === 'inferred' && field.note ? <Text>Inference: {field.note}</Text> : null}
+              </Stack>
+            );
+          })}
+          {report.body.missingInformation.length > 0 ? (
+            <SectionMessage appearance="warning" title="Missing information">
+              <List type="unordered">
+                {report.body.missingInformation.map((m, i) => (
+                  <ListItem key={i}>
+                    <Text>{m}</Text>
+                  </ListItem>
+                ))}
+              </List>
+            </SectionMessage>
+          ) : null}
+          {reload}
+        </Stack>
+      )}
+    </Stack>
+  );
+};
+
 const Runbooks = ({ runbooks }: { runbooks: RunbookLink[] }) =>
   runbooks.length === 0 ? (
     <Text>No pages with "Runbook" in the title in the configured space.</Text>
@@ -398,7 +540,7 @@ const App = () => {
   if (fatal) return <ErrorBox title="Resolver call failed" error={fatal} />;
   if (!data) return <Spinner label="Loading incident" />;
 
-  const { incident, regulatoryCase, runbooks, evidence } = data;
+  const { incident, regulatoryCase, runbooks, evidence, report } = data;
   const classified = regulatoryCase.ok && panelState(regulatoryCase.value) === 'classified';
   return (
     <Stack space="space.200">
@@ -445,6 +587,22 @@ const App = () => {
           ) : (
             <ErrorBox title="Could not read stored evidence" error={evidence.error} />
           )}
+          {evidence.ok && evidence.value && evidence.value.items.length > 0 ? (
+            <>
+              <Heading size="small">Regulatory report</Heading>
+              {report.ok ? (
+                <ReportSection
+                  report={report.value}
+                  evidence={evidence.value.items}
+                  onReportChange={(version) =>
+                    setData((prev) => (prev ? { ...prev, report: { ok: true, value: version } } : prev))
+                  }
+                />
+              ) : (
+                <ErrorBox title="Could not read the report" error={report.error} />
+              )}
+            </>
+          ) : null}
         </>
       ) : null}
 

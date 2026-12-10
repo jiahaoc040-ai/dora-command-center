@@ -1,0 +1,152 @@
+/**
+ * Pure helpers for the Rovo actions: which issue an invocation is about, and
+ * what get-case-context returns. No Forge dependencies.
+ */
+import { computeDeadlines } from './deadlines';
+import type { EvidenceRecord, EvidenceSource } from './evidence';
+import { parseJiraDateTime } from './jiraDate';
+import { MAJOR_CRITERIA, panelState, type RegulatoryCase } from './regulatoryCase';
+import { BACKEND_FIELDS } from './report';
+
+const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
+
+export type IssueKeySource = 'context' | 'input';
+
+/**
+ * The issue an action invocation is about. The Jira issue in payload.context
+ * (set by the platform when Rovo is opened on an issue) wins; the LLM-supplied
+ * issueKey input is only a fallback, and the caller must check the user's
+ * permission on it before using it.
+ */
+export function resolveIssueKey(payload: unknown): { issueKey: string; source: IssueKeySource } | null {
+  const p = (payload ?? {}) as { issueKey?: unknown; context?: { jira?: { issueKey?: unknown; url?: unknown } } };
+  const jira = p.context?.jira;
+  const fromContext = typeof jira?.issueKey === 'string' ? jira.issueKey.trim().toUpperCase() : undefined;
+  if (fromContext && ISSUE_KEY.test(fromContext)) return { issueKey: fromContext, source: 'context' };
+  if (typeof jira?.url === 'string') {
+    const m = /\/browse\/([A-Z][A-Z0-9_]+-\d+)(?:[/?#]|$)/i.exec(jira.url);
+    if (m) return { issueKey: m[1].toUpperCase(), source: 'context' };
+  }
+  const fromInput = typeof p.issueKey === 'string' ? p.issueKey.trim().toUpperCase() : undefined;
+  if (fromInput && ISSUE_KEY.test(fromInput)) return { issueKey: fromInput, source: 'input' };
+  return null;
+}
+
+export type ActionErrorCode =
+  | 'NO_ISSUE'
+  | 'FORBIDDEN'
+  | 'CASE_NOT_OPEN'
+  | 'CASE_NOT_CLASSIFIED'
+  | 'EVIDENCE_NOT_COLLECTED'
+  | 'SCHEMA_INVALID'
+  | 'STORAGE_ERROR'
+  | 'INTERNAL_ERROR';
+
+export interface ActionError {
+  ok: false;
+  errorCode: ActionErrorCode;
+  message: string;
+  errors?: string[];
+}
+
+export const actionError = (errorCode: ActionErrorCode, message: string, errors?: string[]): ActionError => ({
+  ok: false,
+  errorCode,
+  message,
+  ...(errors ? { errors } : {}),
+});
+
+export interface CaseContext {
+  ok: true;
+  issueKey: string;
+  case: {
+    entityIncidentCode: string;
+    entity: RegulatoryCase['entity'];
+    awarenessAt: string;
+    classifiedMajorAt: string;
+    classification: { criteria: Array<{ id: string; label: string }>; rationale: string; decidedAt: string };
+  };
+  deadlines: {
+    initial: string;
+    initialBoundBy: string;
+    intermediate: string;
+    intermediateBasis: string;
+    final: string;
+    finalBasis: string;
+  };
+  evidence: {
+    collectedAt: string;
+    items: Array<{ id: string; source: EvidenceSource; title: string; url: string; excerpt: string; status?: string }>;
+    warnings: string[];
+  };
+  /** Fields the backend overwrites; the agent may leave them out. */
+  backendSetFields: string[];
+  latestReportVersionId: string | null;
+}
+
+/**
+ * get-case-context's response, or a structured error when the case is not
+ * ready (no case, not classified as major, no evidence collected).
+ */
+export function buildCaseContext(
+  issueKey: string,
+  regulatoryCase: RegulatoryCase | null,
+  evidence: EvidenceRecord | null,
+): CaseContext | ActionError {
+  const state = panelState(regulatoryCase);
+  if (!regulatoryCase || state === 'no-case') {
+    return actionError('CASE_NOT_OPEN', `No regulatory case is open for ${issueKey}. Open one in the DORA Command Center panel on the issue.`);
+  }
+  if (state !== 'classified' || !regulatoryCase.classification || !regulatoryCase.classifiedMajorAt) {
+    return actionError('CASE_NOT_CLASSIFIED', `The case for ${issueKey} is not classified as major yet. Classify it in the DORA Command Center panel first.`);
+  }
+  if (!evidence || evidence.items.length === 0) {
+    return actionError('EVIDENCE_NOT_COLLECTED', `No evidence has been collected for ${issueKey}. Click "Collect evidence" in the DORA Command Center panel first.`);
+  }
+
+  const awareness = parseJiraDateTime(regulatoryCase.awarenessAt);
+  const classified = parseJiraDateTime(regulatoryCase.classifiedMajorAt);
+  if (!awareness || !classified) {
+    return actionError('INTERNAL_ERROR', `Stored case timestamps for ${issueKey} cannot be parsed`);
+  }
+  const d = computeDeadlines({ awarenessAt: awareness, classifiedMajorAt: classified });
+  const label = (id: string) => MAJOR_CRITERIA.find((c) => c.id === id)?.label ?? id;
+
+  return {
+    ok: true,
+    issueKey,
+    case: {
+      entityIncidentCode: regulatoryCase.entityIncidentCode,
+      entity: regulatoryCase.entity,
+      awarenessAt: regulatoryCase.awarenessAt,
+      classifiedMajorAt: regulatoryCase.classifiedMajorAt,
+      classification: {
+        criteria: regulatoryCase.classification.criteria.map((id) => ({ id, label: label(id) })),
+        rationale: regulatoryCase.classification.rationale,
+        decidedAt: regulatoryCase.classification.decidedAt,
+      },
+    },
+    deadlines: {
+      initial: d.initialDeadline.toISOString(),
+      initialBoundBy: d.initialBoundBy,
+      intermediate: d.intermediateDeadline.toISOString(),
+      intermediateBasis: d.intermediateBasis,
+      final: d.finalDeadline.toISOString(),
+      finalBasis: d.finalBasis,
+    },
+    evidence: {
+      collectedAt: evidence.collectedAt,
+      items: evidence.items.map((e) => ({
+        id: e.id,
+        source: e.source,
+        title: e.title,
+        url: e.url,
+        excerpt: e.excerpt,
+        ...(e.status ? { status: e.status } : {}),
+      })),
+      warnings: (evidence.warnings ?? []).map((w) => `${w.source}${w.ref ? ` ${w.ref}` : ''}: ${w.message}`),
+    },
+    backendSetFields: [...BACKEND_FIELDS],
+    latestReportVersionId: regulatoryCase.reportVersionIds?.at(-1) ?? null,
+  };
+}

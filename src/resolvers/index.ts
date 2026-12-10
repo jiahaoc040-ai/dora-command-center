@@ -1,18 +1,26 @@
 import Resolver from '@forge/resolver';
 import api, { route, type APIResponse } from '@forge/api';
 import { kvs } from '@forge/kvs';
-import type { CaseResult, EvidenceResult, PanelData, Section, IncidentInfo, RunbookLink } from '../shared/types';
+import type {
+  CaseResult,
+  EvidenceResult,
+  PanelData,
+  ReportResult,
+  Section,
+  IncidentInfo,
+  RunbookLink,
+} from '../shared/types';
 import {
   buildEvidence,
   COMMENT_LIMIT,
   CONFLUENCE_SEARCH_LIMIT,
   evidenceKey,
-  isEvidenceRecord,
   KVS_VALUE_LIMIT_BYTES,
   LINKED_ISSUE_LIMIT,
   linkedIssueTargets,
   recordSizeBytes,
-  repairStoredUrls,
+  selectRelevantPages,
+  type ConfluencePageResponse,
   type ConfluenceSearchResponse,
   type EvidenceRecord,
   type JiraCommentPage,
@@ -20,13 +28,13 @@ import {
   type LinkedIssueFetch,
 } from '../domain/evidence';
 import { buildRelevantPagesCql, extractKeywords } from '../domain/keywords';
+import { generateSkeleton, validateReportDraft } from '../domain/report';
+import { getEvidence, getLatestReport, getRegulatoryCase, saveReportVersion } from '../storage';
 import {
   caseKey,
   panelState,
   classifyAsMajor,
-  isRegulatoryCase,
   openCase,
-  type RegulatoryCase,
   type RegulatoryEntity,
 } from '../domain/regulatoryCase';
 
@@ -183,6 +191,13 @@ async function fetchConfluencePages(keywords: string[]): Promise<Section<Conflue
   );
 }
 
+/** Page body as ADF (no plain-text format exists in v2). Scope: read:page:confluence. */
+function fetchPageBody(pageId: string): Promise<Section<ConfluencePageResponse>> {
+  return fetchJson(`Confluence GET page ${pageId}`, () =>
+    api.asUser().requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=atlas_doc_format`, jsonHeaders),
+  );
+}
+
 /**
  * homepageId of RUNBOOK_SPACE_KEY, so the space homepage is not taken as
  * evidence. v2 GET /spaces?keys= is the only documented source of the id.
@@ -198,26 +213,6 @@ async function fetchSpaceHomepageId(): Promise<Section<string | null>> {
   if (!res.ok) return res;
   const space = res.value.results?.find((s) => s.key === key.value) ?? res.value.results?.[0];
   return { ok: true, value: space?.homepageId != null ? String(space.homepageId) : null };
-}
-
-async function getEvidence(issueKey: string): Promise<Section<EvidenceRecord | null>> {
-  const stored = await kvs.get<unknown>(evidenceKey(issueKey));
-  if (stored === undefined || stored === null) return { ok: true, value: null };
-  if (!isEvidenceRecord(stored)) {
-    return { ok: false, error: `Stored evidence for ${issueKey} has an unexpected shape` };
-  }
-  // Records from before site-relative URLs linked to api.atlassian.com (404):
-  // repair the links on read. Titles, excerpts and hashes are left as captured.
-  return { ok: true, value: repairStoredUrls(stored, issueKey) };
-}
-
-async function getRegulatoryCase(issueKey: string): Promise<Section<RegulatoryCase | null>> {
-  const stored = await kvs.get<unknown>(caseKey(issueKey));
-  if (stored === undefined || stored === null) return { ok: true, value: null };
-  if (!isRegulatoryCase(stored)) {
-    return { ok: false, error: `Stored regulatory case for ${issueKey} has an unexpected shape` };
-  }
-  return { ok: true, value: stored };
 }
 
 /**
@@ -247,6 +242,7 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
       regulatoryCase: { ok: false, error },
       runbooks: { ok: false, error },
       evidence: { ok: false, error },
+      report: { ok: false, error },
     };
   }
   // Independent sections: one failure must not hide the others.
@@ -256,7 +252,53 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
     getRunbooks().catch((e: unknown) => ({ ok: false as const, error: String(e) })),
     getEvidence(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
   ]);
-  return { incident, regulatoryCase, runbooks, evidence };
+  const report = regulatoryCase.ok
+    ? await getLatestReport(issueKey, regulatoryCase.value).catch((e: unknown) => ({ ok: false as const, error: String(e) }))
+    : { ok: false as const, error: 'Regulatory case unavailable' };
+  return { incident, regulatoryCase, runbooks, evidence, report };
+});
+
+/** Latest report only, for the panel's reload after Rovo saved a draft. */
+resolver.define('getReport', async ({ context }): Promise<ReportResult> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  try {
+    const c = await getRegulatoryCase(issueKey);
+    if (!c.ok) return c;
+    return await getLatestReport(issueKey, c.value);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+/**
+ * "Generate skeleton": a draft without Rovo, built only from the case and the
+ * evidence (domain/report.ts generateSkeleton), validated by the same rules as
+ * agent drafts and stored as a new version.
+ */
+resolver.define('generateSkeleton', async ({ context }): Promise<ReportResult> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  try {
+    const [c, ev] = await Promise.all([getRegulatoryCase(issueKey), getEvidence(issueKey)]);
+    if (!c.ok) return c;
+    if (!ev.ok) return ev;
+    if (!c.value || panelState(c.value) !== 'classified') {
+      return { ok: false, error: 'The case must be classified as major before drafting a report' };
+    }
+    if (!ev.value || ev.value.items.length === 0) {
+      return { ok: false, error: 'Collect evidence before drafting a report' };
+    }
+    const validated = validateReportDraft(generateSkeleton(c.value, ev.value.items), {
+      regulatoryCase: c.value,
+      evidenceIds: new Set(ev.value.items.map((e) => e.id)),
+    });
+    if (!validated.ok) return { ok: false, error: `Skeleton failed validation: ${validated.errors.join('; ')}` };
+    const version = await saveReportVersion(issueKey, c.value, validated.body, 'skeleton-generator', context.accountId);
+    return { ok: true, value: version };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 });
 
 resolver.define(
@@ -311,8 +353,8 @@ resolver.define(
 /**
  * Collects all evidence for the incident and overwrites evidence:{issueKey}.
  * Synchronous: well under the 25 s UI resolver limit for the bounded fetches,
- * in two parallel rounds: (issue, comments, space homepage), then
- * (<=20 linked issues, 1 Confluence search). durationMs is returned so the panel can show the real timing.
+ * in three parallel rounds: (issue, comments, space homepage), then
+ * (<=20 linked issues, 1 Confluence search), then (<=15 page bodies). durationMs is returned so the panel can show the real timing.
  */
 resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> => {
   const started = Date.now();
@@ -352,9 +394,15 @@ resolver.define('collectEvidence', async ({ context }): Promise<EvidenceResult> 
       fetchConfluencePages(keywords),
     ]);
 
+    // Round 3: bodies of the pages that will be kept (search excerpts are ~50 characters).
+    const homepageId = spaceHomepageId.ok ? spaceHomepageId.value : null;
+    const selected = confluence.ok ? selectRelevantPages(confluence.value.results, homepageId) : [];
+    const bodies = await Promise.all(selected.map((r) => fetchPageBody(r.content!.id)));
+    const pageBodies = Object.fromEntries(selected.map((r, i) => [r.content!.id, bodies[i]]));
+
     const collectedAt = new Date().toISOString();
     const { items, warnings } = buildEvidence(
-      { issue, comments, linkedIssues, linkedIssuesTotal: targets.length, confluence, spaceHomepageId },
+      { issue, comments, linkedIssues, linkedIssuesTotal: targets.length, confluence, spaceHomepageId, pageBodies },
       collectedAt,
       issueKey,
     );
