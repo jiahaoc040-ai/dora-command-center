@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { computeDeadlines } from './deadlines';
 import {
   adfDoc,
-  DEMO_LINKED_ISSUES,
-  DEMO_PAGES,
+  createdElementNumbers,
+  doneTransition,
   demoComments,
+  demoIncident,
   demoIssueUpdates,
   demoKey,
+  demoLinkedIssues,
+  demoPages,
   demoTimeline,
   hhmmUtc,
   LINKED_TYPE_PREFERENCE,
@@ -17,8 +20,9 @@ import {
 const NOW = new Date('2026-12-10T12:00:37.500Z');
 
 describe('demoTimeline', () => {
-  it('places the events 105 / 95 / 80 / 10 minutes before now, on whole minutes', () => {
+  it('places the events 108 / 105 / 95 / 80 / 10 minutes before now, on whole minutes', () => {
     const t = demoTimeline(NOW);
+    expect(t.startAt.toISOString()).toBe('2026-12-10T10:12:00.000Z');
     expect(t.alertAt.toISOString()).toBe('2026-12-10T10:15:00.000Z');
     expect(t.poolExhaustedAt.toISOString()).toBe('2026-12-10T10:25:00.000Z');
     expect(t.declaredMajorAt.toISOString()).toBe('2026-12-10T10:40:00.000Z');
@@ -48,7 +52,7 @@ describe('demoComments', () => {
     const c = demoComments(t);
     expect(c).toHaveLength(4);
     expect(c.map((x) => x.slice(0, 9))).toEqual(['10:15 UTC', '10:25 UTC', '10:40 UTC', '11:50 UTC']);
-    expect(c[2]).toMatch(/major ICT-related incident/);
+    expect(c[2]).toMatch(/Major ICT-related incident/);
   });
 });
 
@@ -76,10 +80,23 @@ describe('pickIssueType', () => {
 
 describe('payloads', () => {
   it('bulk create: the incident first, then the three related issues, in the project', () => {
-    const body = demoIssueUpdates('OPS', '10', '20');
-    expect(body.issueUpdates).toHaveLength(1 + DEMO_LINKED_ISSUES.length);
+    const body = demoIssueUpdates('OPS', '10', '20', demoTimeline(NOW));
+    expect(body.issueUpdates).toHaveLength(4);
+    expect(body.issueUpdates.map((u) => u.fields.summary)).toEqual([
+      'SEPA Instant Payments unavailable – payment-gateway timeouts',
+      'Tune payment-gateway DB connection pool for cost optimization',
+      'Rollback connection pool config to 200',
+      'Add load test gate for DB pool config changes',
+    ]);
     expect(body.issueUpdates[0].fields).toMatchObject({ project: { key: 'OPS' }, issuetype: { id: '10' } });
     expect(body.issueUpdates.slice(1).every((u) => u.fields.issuetype.id === '20')).toBe(true);
+  });
+
+  it('adfDoc turns "## " paragraphs into headings', () => {
+    expect((adfDoc('## Summary\n\nText') as { content: unknown[] }).content).toEqual([
+      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Summary' }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'Text' }] },
+    ]);
   });
 
   it('adfDoc splits paragraphs on blank lines', () => {
@@ -94,14 +111,84 @@ describe('payloads', () => {
   });
 
   it('page titles match the evidence pinning terms', () => {
-    expect(DEMO_PAGES.map((p) => p.title)).toEqual([
-      'Payment Gateway Runbook',
-      'Payment Gateway Service Overview',
-      'ICT Incident Classification Policy',
+    expect(demoPages(demoTimeline(NOW)).map((p) => p.title)).toEqual([
+      'Runbook: payment-gateway Degradation',
+      'Service Overview: SEPA Instant Payments',
+      'ICT Incident Classification Policy (DORA)',
     ]);
   });
 
   it('one demo per project', () => {
     expect(demoKey('OPS')).toBe('demo:OPS');
+  });
+});
+
+describe('scenario texts use the load time, never the original clock times', () => {
+  // 20:03 UTC: none of the generated times (18:15 .. 19:53) can equal an original one.
+  const now = new Date('2026-12-10T20:03:00Z');
+  const t = demoTimeline(now);
+  const ORIGINAL = ['09:12', '09:15', '09:25', '09:40', '11:27'];
+  const incident = demoIncident(t);
+  const linked = demoLinkedIssues(t);
+  const pages = demoPages(t);
+  const all = [incident.description, ...demoComments(t), ...linked.map((l) => l.description), ...pages.map((p) => p.storage)];
+
+  it('no hardcoded 09:12 / 09:15 / 09:25 / 09:40 / 11:27', () => {
+    for (const text of all) for (const hhmm of ORIGINAL) expect(text).not.toContain(hhmm);
+  });
+
+  it('placeholders: start, classified and recovered in the incident description', () => {
+    expect(incident.description).toContain('SEPA Instant Payments became unavailable from 18:15 UTC. The incident was classified as a Major ICT-related incident at 18:43 UTC and the service recovered at 19:53 UTC.');
+    expect(incident.description).toContain('## Start time\n\n18:15 UTC.');
+    expect(incident.description).toContain('merged the previous day');
+  });
+
+  it('placeholders in PAY-1, PAY-2 and the policy example', () => {
+    expect(linked[0].description).toContain('became unavailable from 18:15 UTC.');
+    expect(linked[1].description).toContain('recovered at 19:53 UTC.');
+    expect(pages[2].storage).toContain('an outage from 18:15 UTC to 19:53 UTC affecting');
+  });
+
+  it('comment times: alert, pool, classified, recovered', () => {
+    expect(demoComments(t).map((c) => c.slice(0, 9))).toEqual(['18:18 UTC', '18:28 UTC', '18:43 UTC', '19:53 UTC']);
+  });
+
+  it('PAY-1 and PAY-2 go to Done, PAY-3 stays', () => {
+    expect(linked.map((l) => l.done)).toEqual([true, true, false]);
+  });
+});
+
+describe('Confluence storage', () => {
+  const [runbook, overview, policy] = demoPages(demoTimeline(NOW));
+
+  it('headings are <h2>, Diagnosis and Rollback are ordered lists', () => {
+    expect(runbook.storage).toContain('<h2>Diagnosis</h2><ol><li>Check pool metrics');
+    expect(runbook.storage).toContain('<h2>Rollback</h2><ol><li>Restore maxPoolSize to 200');
+    expect(runbook.storage).toContain('<h2>Symptoms</h2><ul>');
+    expect(overview.storage).toContain('<h2>Key configuration</h2><ul><li>config/database.yaml');
+  });
+
+  it('the assessment table is a <table>', () => {
+    expect(policy.storage).toContain('<table><tbody><tr><th>Criterion</th><th>Assessment</th><th>Indicator</th></tr><tr><td>Clients</td><td>Count</td><td>High</td></tr>');
+    expect(policy.storage.match(/<tr>/g)).toHaveLength(7);
+    expect(policy.storage).not.toContain('|');
+  });
+});
+
+describe('bulk results and transitions', () => {
+  it('maps created issues to request elements, skipping failures', () => {
+    expect(createdElementNumbers(4, [])).toEqual([0, 1, 2, 3]);
+    expect(createdElementNumbers(4, [2, undefined])).toEqual([0, 1, 3]);
+  });
+
+  it('doneTransition picks an available transition to a done-category status', () => {
+    expect(
+      doneTransition([
+        { id: '11', to: { statusCategory: { key: 'indeterminate' } } },
+        { id: '31', isAvailable: false, to: { statusCategory: { key: 'done' } } },
+        { id: '41', to: { statusCategory: { key: 'done' } } },
+      ]),
+    ).toBe('41');
+    expect(doneTransition([{ id: '11', to: { statusCategory: { key: 'new' } } }])).toBeNull();
   });
 });

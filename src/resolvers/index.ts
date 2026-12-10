@@ -50,7 +50,10 @@ import { formatDualIso, resolveTimeZone, TIME_ZONE_ENV } from '../domain/time';
 import type { ReportVersion } from '../domain/reportFields';
 import {
   DEMO_CLASSIFICATION,
-  DEMO_PAGES,
+  demoPages,
+  demoLinkedIssues,
+  createdElementNumbers,
+  doneTransition,
   demoComments,
   demoIssueUpdates,
   demoKey,
@@ -687,12 +690,39 @@ async function projectKeyFor(
   return key ? { ok: true, value: key } : { ok: false, error: `No project found for ${issueKey}` };
 }
 
-/** The demo incident recorded for the project, if it still exists. */
+/**
+ * The demo incident recorded for the project. When Jira answers 404 (the
+ * issue was deleted) the record is dropped so the demo can be loaded again;
+ * any other answer keeps the record, so a transient error never duplicates it.
+ */
 async function existingDemo(projectKey: string): Promise<DemoRecord | null> {
   const record = await kvs.get<DemoRecord>(demoKey(projectKey));
   if (!record) return null;
   const res = await api.asUser().requestJira(route`/rest/api/3/issue/${record.issueKey}?fields=summary`, jsonHeaders);
-  return res.ok ? record : null;
+  if (res.status === 404) {
+    await kvs.delete(demoKey(projectKey));
+    return null;
+  }
+  return record;
+}
+
+/**
+ * Moves an issue to a Done-category status. Scopes: GET transitions read:jira-work,
+ * POST transitions write:jira-work. Returns a warning when the workflow has no such transition.
+ */
+async function transitionToDone(key: string): Promise<string | null> {
+  const list = await fetchJson<{ transitions?: Parameters<typeof doneTransition>[0] }>('Jira GET transitions', () =>
+    api.asUser().requestJira(route`/rest/api/3/issue/${key}/transitions`, jsonHeaders),
+  );
+  if (!list.ok) return `${key} left in its initial status: ${list.error}`;
+  const id = doneTransition(list.value.transitions ?? []);
+  if (!id) return `${key} left in its initial status: the workflow offers no transition to a Done status`;
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${key}/transitions`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transition: { id } }),
+  });
+  return res.ok ? null : `${key} left in its initial status: transition HTTP ${res.status}`;
 }
 
 /** Confluence spaces the user can see; an error means Confluence is not installed for the app or not accessible. */
@@ -784,11 +814,13 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
     const linkedType = pickIssueType(types, LINKED_TYPE_PREFERENCE);
     if (!mainType || !linkedType) return { ok: false, error: `No usable issue type in project ${projectKey}` };
 
-    // Incident + 3 related issues in one call.
+    // Incident + 3 related issues in one call; all times relative to now.
+    const t = demoTimeline(new Date());
+    const linkedTexts = demoLinkedIssues(t);
     const bulk = await api.asUser().requestJira(route`/rest/api/3/issue/bulk`, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(demoIssueUpdates(projectKey, mainType.id, linkedType.id)),
+      body: JSON.stringify(demoIssueUpdates(projectKey, mainType.id, linkedType.id, t)),
     });
     const created = (await bulk.json().catch(() => ({}))) as {
       issues?: Array<{ key: string }>;
@@ -803,6 +835,7 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
     if (mainError) return { ok: false, error: `Could not create the demo incident: ${errorText(mainError)}` };
     created.errors?.forEach((e) => warnings.push(`Related issue ${e.failedElementNumber} not created: ${errorText(e)}`));
     // Successful issues come back in request order; the incident was element 0.
+    const elements = createdElementNumbers(1 + linkedTexts.length, created.errors?.map((e) => e.failedElementNumber) ?? []);
     const [incident, ...related] = created.issues ?? [];
     if (!incident) return { ok: false, error: 'Jira did not return the created incident' };
     const newKey = incident.key;
@@ -810,7 +843,6 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
     await kvs.set(demoKey(projectKey), record);
 
     // Links (parallel), then the timeline comments in order.
-    const t = demoTimeline(new Date());
     const links = await Promise.all(
       related.map((r) =>
         api.asUser().requestJira(route`/rest/api/3/issueLink`, {
@@ -827,6 +859,13 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
       const c = await addIssueComment(newKey, text);
       if (!c.ok) warnings.push(c.error);
     }
+    // PAY-1 and PAY-2 are done; PAY-3 stays in its initial status.
+    const moved = await Promise.all(
+      related.map((r, i) => (linkedTexts[elements[i + 1] - 1]?.done ? transitionToDone(r.key) : Promise.resolve(null))),
+    );
+    moved.forEach((w) => {
+      if (w) warnings.push(w);
+    });
 
     // Confluence pages in the chosen space (optional).
     let spaceKey: string | undefined;
@@ -837,7 +876,7 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
       );
       if (space.ok && space.value.key) {
         spaceKey = space.value.key;
-        const pages = await Promise.all(DEMO_PAGES.map((pg) => createDemoPage(spaceId, pg)));
+        const pages = await Promise.all(demoPages(t).map((pg) => createDemoPage(spaceId, pg)));
         pages.forEach((pg) => {
           if (!pg.ok) warnings.push(pg.error);
         });
