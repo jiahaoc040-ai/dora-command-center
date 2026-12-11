@@ -898,8 +898,14 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
           </Stack>
         );
       }
-      // Backend-set fields show where the value comes from instead of evidence ids.
-      const source = backendSourceText(report.kind, key, field, versionKinds);
+      // Prefer the resolver helper; fall back to the Annex I system-field list when it is silent.
+      const source =
+        backendSourceText(report.kind, key, field, versionKinds) ??
+        (report.kind === 'initial' && ['incidentReferenceCode', 'detectedAt', 'classifiedMajorAt', 'classificationCriteria'].includes(key)
+          ? 'Source: regulatory case record'
+          : report.kind === 'intermediate' && ['competentAuthorityReference', 'duration'].includes(key)
+            ? 'Source: regulatory case record'
+            : null);
       const unknownNote =
         field.status === 'unknown'
           ? (missingNoteFor(annex, label, key, report.body.missingInformation) ?? 'Needs input — no evidence found')
