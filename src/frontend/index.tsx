@@ -1970,6 +1970,7 @@ const App = () => {
             <Text>
               {regulatoryCase.value.entity.name} ({regulatoryCase.value.entity.type.replace(/-/g, ' ')})
             </Text>
+            <Text>· Aware</Text>
             <Timestamp value={regulatoryCase.value.awarenessAt} />
           </Inline>
         ) : (
