@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addCalendarMonthsUtc,
+  basisLabel,
   computeDeadlines,
   deadlineState,
   formatOverdue,
@@ -208,5 +209,34 @@ describe('deadlineState / formatOverdue', () => {
 
   it('exactly at the deadline is not overdue', () => {
     expect(deadlineState(deadline, deadline).kind).toBe('pending');
+  });
+});
+
+describe('intermediate deadline: projected until the initial notification is submitted', () => {
+  const awarenessAt = new Date('2026-12-10T09:15:00Z');
+  const classifiedMajorAt = new Date('2026-12-10T09:40:00Z');
+
+  it('projected from the initial deadline + 72h without a submission', () => {
+    const r = computeDeadlines({ awarenessAt, classifiedMajorAt });
+    expect(r.intermediateDeadline.toISOString()).toBe('2026-12-13T13:40:00.000Z');
+    expect(basisLabel(r.intermediateBasis)).toBe('projected');
+    expect(basisLabel(r.finalBasis)).toBe('projected');
+  });
+
+  it('switches to submittedAt + 72h once submitted; final stays projected', () => {
+    const r = computeDeadlines({ awarenessAt, classifiedMajorAt, initialSubmittedAt: new Date('2026-12-10T12:05:00Z') });
+    expect(r.intermediateDeadline.toISOString()).toBe('2026-12-13T12:05:00.000Z');
+    expect(basisLabel(r.intermediateBasis)).toBe('from submission');
+    expect(r.finalDeadline.toISOString()).toBe('2027-01-13T12:05:00.000Z');
+    expect(basisLabel(r.finalBasis)).toBe('projected');
+  });
+
+  it('deadlineState: submitted on time or late wins over approved', () => {
+    const deadline = new Date('2026-12-10T13:40:00Z');
+    const now = new Date('2026-12-11T00:00:00Z');
+    const approvedAt = new Date('2026-12-10T12:00:00Z');
+    expect(deadlineState(deadline, now, approvedAt, new Date('2026-12-10T13:00:00Z'))).toMatchObject({ kind: 'submitted', late: false });
+    expect(deadlineState(deadline, now, approvedAt, new Date('2026-12-10T14:00:00Z'))).toMatchObject({ kind: 'submitted', late: true });
+    expect(deadlineState(deadline, now, approvedAt, null)).toMatchObject({ kind: 'approved', late: false });
   });
 });

@@ -13,7 +13,10 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
      frontend-supplied value)
   3. classified: countdowns to the DORA initial, intermediate and final report deadlines.
      A deadline that has passed while its report is not approved shows a red
-     "Overdue by Xh Ym"; an approved report shows "Approved" or "Approved late".
+     "Overdue by Xh Ym"; an approved report shows "Approved" or "Approved late", a submitted one
+     "Submitted" or "Submitted late". The intermediate deadline is projected from the initial
+     deadline until the initial notification is recorded as submitted, then it is
+     submittedAt + 72h ("from submission"); the final deadline stays projected.
 - **Load NovaBank demo scenario** (no-case state; one demo per project, KVS `demo:{projectKey}`):
   creates in the current project the NBOPS-1 incident (issue type: names are compared without a
   leading "[System] ", trimmed and lower-cased, `untranslatedName` before `name`; Incident, then
@@ -103,6 +106,19 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   characters with Show full. A draft followed by a newer version is shown as "superseded"
   (display only; the stored status is unchanged).
   Pure logic in `src/domain/diff.ts`.
+
+- **Mark as submitted** on the certificate of the newest approved version: regulator reference
+  (required, at most 200 characters) and submission time (UTC, default now; not before
+  approvedAt, not after now + 5 minutes). No four-eyes rule (approval applied it); the submitter
+  is the resolver context user, as for approval. Stored on the case (`case.submissions`) as
+  `{ versionId, versionHash, regulatorReference, submittedAt, submittedBy, submissionHash }` with
+  `submissionHash = SHA-256(canonicalJSON({ versionId, versionHash, regulatorReference,
+  submittedAt, submittedBy }))`; the approved version itself is not rewritten. A Jira comment
+  "DORA initial notification v{n} submitted to the regulator by {name} at {time}. Reference: {ref}.
+  Submission hash: {hash}" is added. The certificate and the history show the submission; when
+  the first submission is after the initial deadline they show "Submitted late" with the late
+  reason entered at approval. Verify integrity also recomputes the submission hash and checks it
+  still names the version's hash. The chain summary adds "→ submitted (ref …)".
 
 ### Rovo: DORA Reporting Officer
 

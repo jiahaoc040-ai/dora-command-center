@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { approveVersion, canonicalJson, certificateHash, sha256Hex, verifyVersion, type CertificateInput } from './certificate';
+import {
+  approveVersion,
+  canonicalJson,
+  certificateHash,
+  createSubmission,
+  sha256Hex,
+  submissionHash,
+  verifySubmission,
+  verifyVersion,
+  type CertificateInput,
+} from './certificate';
+import type { SubmissionContent } from './submission';
 import type { InitialNotification, ReportVersion } from './reportFields';
 
 const unknown = { value: null, evidenceIds: [], status: 'unknown' as const };
@@ -136,5 +147,64 @@ describe('approveVersion / verifyVersion', () => {
     const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', null);
     expect(approved.prevHash).toBeNull();
     expect(verifyVersion(approved, null).verified).toBe(true);
+  });
+});
+
+describe('submission hash', () => {
+  const draft: ReportVersion = {
+    versionId: 'v2',
+    kind: 'initial',
+    body: structuredClone(body),
+    status: 'draft',
+    draftedBy: 'rovo-agent',
+    requestedBy: 'acc-requester',
+    createdAt: '2026-12-10T10:30:00.000Z',
+    prevHash: null,
+  };
+  const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', null);
+  const content = (): SubmissionContent => ({
+    versionId: 'v2',
+    versionHash: approved.hash!,
+    regulatorReference: 'BaFin-2026-0042',
+    submittedAt: '2026-12-10T11:30:00.000Z',
+    submittedBy: 'acc-submitter',
+  });
+
+  it('is SHA-256 of the canonical JSON of the five fields', () => {
+    const c = content();
+    expect(submissionHash(c)).toBe(
+      sha256Hex(
+        '{"regulatorReference":"BaFin-2026-0042","submittedAt":"2026-12-10T11:30:00.000Z","submittedBy":"acc-submitter",' +
+          `"versionHash":"${approved.hash}","versionId":"v2"}`,
+      ),
+    );
+    expect(createSubmission(c)).toEqual({ ...c, submissionHash: submissionHash(c) });
+  });
+
+  it('every field is covered', () => {
+    const base = submissionHash(content());
+    for (const k of ['versionId', 'versionHash', 'regulatorReference', 'submittedAt', 'submittedBy'] as const) {
+      expect(submissionHash({ ...content(), [k]: 'changed' })).not.toBe(base);
+    }
+  });
+
+  it('verifySubmission: intact, edited, or pointing at another hash', () => {
+    const s = createSubmission(content());
+    expect(verifySubmission(s, approved)).toMatchObject({ verified: true, versionHashMatches: true });
+    expect(verifySubmission({ ...s, regulatorReference: 'BaFin-2026-0043' }, approved)).toMatchObject({
+      verified: false,
+      versionHashMatches: true,
+    });
+    expect(verifySubmission(s, { ...approved, hash: 'f'.repeat(64) })).toMatchObject({ verified: false, versionHashMatches: false });
+  });
+
+  it('Verify integrity fails when the submission record was edited', () => {
+    const s = createSubmission(content());
+    expect(verifyVersion(approved, null, s)).toMatchObject({ verified: true, submission: { verified: true } });
+    expect(verifyVersion(approved, null, { ...s, submittedAt: '2026-12-10T11:20:00.000Z' })).toMatchObject({
+      verified: false,
+      submission: { verified: false },
+    });
+    expect('submission' in verifyVersion(approved, null)).toBe(false);
   });
 });

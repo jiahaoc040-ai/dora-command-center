@@ -168,3 +168,17 @@ describe('historyStatus', () => {
     expect(historyStatus(version('v1', { status: 'approved' }), 'v2', true)).toBe('submitted');
   });
 });
+
+describe('chain summary with submissions', () => {
+  it('adds → submitted (ref …) after a submitted version', () => {
+    const v3 = version('v3', { status: 'approved', hash: h('a'), prevHash: null });
+    const v5 = version('v5', { status: 'approved', hash: h('b'), prevHash: h('a') });
+    const chain = approvedChain([v3, v5]);
+    expect(chainSummary(chain, [{ versionId: 'v5', regulatorReference: 'BaFin-2026-0042' }])).toBe(
+      'Approved chain: v3 (aaaaaaaaaaaa) → v5 (bbbbbbbbbbbb) → submitted (ref BaFin-2026-0042)',
+    );
+    expect(chainSummary(approvedChain([v3]), [{ versionId: 'v3', regulatorReference: 'R1' }])).toBe(
+      'Approved chain: v3 (aaaaaaaaaaaa) → submitted (ref R1)',
+    );
+  });
+});

@@ -6,6 +6,7 @@
  * links only. Recomputing a hash is Verify integrity (resolver).
  */
 import { REPORT_FIELDS, type FieldStatus, type InitialNotification, type ReportField, type ReportFieldKey, type ReportVersion } from './reportFields';
+import type { Submission } from './submission';
 
 export interface FieldChange {
   key: ReportFieldKey;
@@ -95,10 +96,18 @@ export function approvedChain(versions: ReportVersion[]): ApprovedChain {
   return { links, broken: links.some((l) => !l.linked) };
 }
 
-/** "Approved chain: v3 (ca320e75fb4a) → v5 (…)"; a link whose prevHash does not match is marked ✗. */
-export function chainSummary(chain: ApprovedChain): string {
+/**
+ * "Approved chain: v3 (ca320e75fb4a) → v5 (…) → submitted (ref …)"; a link whose
+ * prevHash does not match is marked ✗. A version recorded as submitted is
+ * followed by "→ submitted (ref {regulatorReference})".
+ */
+export function chainSummary(chain: ApprovedChain, submissions: Array<Pick<Submission, 'versionId' | 'regulatorReference'>> = []): string {
   if (chain.links.length === 0) return 'Approved chain: no approved version yet';
-  const parts = chain.links.map((l) => `${l.versionId} (${shortHash(l.hash)})${l.linked ? '' : ' ✗'}`);
+  const parts = chain.links.map((l) => {
+    const link = `${l.versionId} (${shortHash(l.hash)})${l.linked ? '' : ' ✗'}`;
+    const sub = submissions.find((x) => x.versionId === l.versionId);
+    return sub ? `${link} → submitted (ref ${sub.regulatorReference})` : link;
+  });
   return `Approved chain: ${parts.join(' → ')}${chain.broken ? ' — chain broken' : ''}`;
 }
 

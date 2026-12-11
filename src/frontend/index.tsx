@@ -23,7 +23,8 @@ import ForgeReconciler, {
   Tooltip,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { computeDeadlines, deadlineState, formatOverdue, formatRemaining } from '../domain/deadlines';
+import { basisLabel, computeDeadlines, deadlineState, formatOverdue, formatRemaining } from '../domain/deadlines';
+import { firstSubmission, isSubmittedLate, REGULATOR_REFERENCE_MAX, submissionFor, type Submission } from '../domain/submission';
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
 import { REPORT_FIELDS, statusCounts } from '../domain/reportFields';
@@ -57,6 +58,7 @@ import type {
   ReportResult,
   ReportVersion,
   RunbookLink,
+  SubmitResult,
   ApproveResult,
   VerifyResult,
 } from '../shared/types';
@@ -105,20 +107,24 @@ const DeadlineRow = ({
   now,
   note,
   approvedAt,
+  submittedAt,
 }: {
   label: string;
   deadline: Date;
   now: Date;
   note?: string;
   approvedAt?: Date | null;
+  submittedAt?: Date | null;
 }) => {
   const fmt = useFmt();
-  const state = deadlineState(deadline, now, approvedAt);
+  const state = deadlineState(deadline, now, approvedAt, submittedAt);
   return (
     <Inline space="space.100" alignBlock="center">
       <Strong>{label}</Strong>
       <Text>{fmt(deadline)}</Text>
-      {state.kind === 'approved' ? (
+      {state.kind === 'submitted' ? (
+        <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Submitted late' : 'Submitted'}</Lozenge>
+      ) : state.kind === 'approved' ? (
         <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Approved late' : 'Approved'}</Lozenge>
       ) : state.kind === 'overdue' ? (
         <Lozenge appearance="removed" isBold>
@@ -164,12 +170,22 @@ const Deadlines = ({
     );
   }
   const approvedAt = initialApprovedAt ? new Date(initialApprovedAt) : null;
-  const r = computeDeadlines({ awarenessAt, classifiedMajorAt, initialSubmittedAt: approvedAt ?? undefined });
+  // Intermediate = actual initial submission + 72h once recorded, else projected from the initial deadline.
+  const first = firstSubmission(regulatoryCase.submissions);
+  const submittedAt = first ? new Date(first.submittedAt) : null;
+  const r = computeDeadlines({ awarenessAt, classifiedMajorAt, initialSubmittedAt: submittedAt ?? undefined });
   return (
     <Stack space="space.100">
-      <DeadlineRow label="Initial" deadline={r.initialDeadline} now={now} note={r.initialBoundBy} approvedAt={approvedAt} />
-      <DeadlineRow label="Intermediate" deadline={r.intermediateDeadline} now={now} note={r.intermediateBasis} />
-      <DeadlineRow label="Final" deadline={r.finalDeadline} now={now} note={r.finalBasis} />
+      <DeadlineRow
+        label="Initial"
+        deadline={r.initialDeadline}
+        now={now}
+        note={r.initialBoundBy}
+        approvedAt={approvedAt}
+        submittedAt={submittedAt}
+      />
+      <DeadlineRow label="Intermediate" deadline={r.intermediateDeadline} now={now} note={basisLabel(r.intermediateBasis)} />
+      <DeadlineRow label="Final" deadline={r.finalDeadline} now={now} note={basisLabel(r.finalBasis)} />
     </Stack>
   );
 };
@@ -695,9 +711,123 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
  * Certificate of an approved version, with Verify integrity: the resolver
  * re-reads the version from KVS and recomputes the SHA-256.
  */
-const Certificate = ({ report }: { report: ReportVersion }) => {
+/** Submission recorded for a version: who, when, reference, hash, and late flag with the approval's late reason. */
+const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submission; late: boolean; lateReason?: string }) => {
   const fmt = useFmt();
   const name = useName();
+  return (
+    <Stack space="space.050">
+      <Inline space="space.100" alignBlock="center">
+        <Strong>Submission</Strong>
+        <Lozenge appearance={late ? 'moved' : 'new'}>{late ? 'Submitted late' : 'Submitted'}</Lozenge>
+      </Inline>
+      <Text>
+        Submitted to the regulator by <Strong>{name(submission.submittedBy)}</Strong> at {fmt(submission.submittedAt)}.
+        Reference: {submission.regulatorReference}
+      </Text>
+      {late ? <Text>Late submission reason (from approval): {lateReason ?? 'none recorded at approval'}</Text> : null}
+      <Text>Submission hash:</Text>
+      <Code>{submission.submissionHash}</Code>
+    </Stack>
+  );
+};
+
+/** Mark as submitted: regulator reference (required) and submission time (UTC, default now). */
+const SubmitForm = ({
+  report,
+  onSubmitted,
+}: {
+  report: ReportVersion;
+  onSubmitted: (regulatoryCase: RegulatoryCase, people: Record<string, string>, warning?: string) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+  const [reference, setReference] = useState('');
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [time, setTime] = useState(() => new Date().toISOString().slice(11, 16));
+  const submittedAt = utcFromDateAndTime(date, time);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = (await invoke<SubmitResult>('submitReport', {
+        versionId: report.versionId,
+        regulatorReference: reference,
+        submittedAt,
+      })) as SubmitResult;
+      if (r.ok) onSubmitted(r.value, r.people, r.warning);
+      else setError(r.error);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <Button onClick={() => setOpen(true)} spacing="compact">
+        Mark as submitted
+      </Button>
+    );
+  }
+  return (
+    <Stack space="space.100">
+      {error ? <Text>Not recorded: {error}</Text> : null}
+      <Label labelFor="regulator-reference">Regulator reference (required)</Label>
+      <Textfield
+        id="regulator-reference"
+        name="regulatorReference"
+        value={reference}
+        maxLength={REGULATOR_REFERENCE_MAX}
+        onChange={(e) => setReference(String(e.target.value ?? ''))}
+      />
+      <Label labelFor="submitted-date">Submitted at (UTC)</Label>
+      <Inline space="space.100" alignBlock="center">
+        <DatePicker id="submitted-date" value={date} dateFormat="YYYY-MM-DD" onChange={(v) => setDate(String(v ?? ''))} />
+        <TimePicker
+          id="submitted-time"
+          value={time}
+          timeIsEditable
+          timeFormat="HH:mm"
+          onChange={(v) => setTime(String(v ?? ''))}
+        />
+        <Text>UTC</Text>
+      </Inline>
+      <TimePreview iso={submittedAt} />
+      <Text>Not before the approval time and not in the future.</Text>
+      <Inline space="space.100" alignBlock="center">
+        <Button appearance="primary" isDisabled={busy || reference.trim() === '' || submittedAt === null} onClick={submit}>
+          Record submission
+        </Button>
+        <Button appearance="subtle" isDisabled={busy} onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+        {busy ? <Spinner size="small" label="Recording submission" /> : null}
+      </Inline>
+    </Stack>
+  );
+};
+
+const Certificate = ({
+  report,
+  submissions,
+  initialDeadline,
+  canSubmit,
+  onSubmitted,
+}: {
+  report: ReportVersion;
+  submissions: Submission[];
+  initialDeadline: Date | null;
+  /** The newest approved version: it can be marked as submitted. */
+  canSubmit: boolean;
+  onSubmitted: (regulatoryCase: RegulatoryCase, people: Record<string, string>, warning?: string) => void;
+}) => {
+  const fmt = useFmt();
+  const name = useName();
+  const submission = submissionFor(submissions, report.versionId);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<VerifyResult | null>(null);
 
@@ -727,6 +857,15 @@ const Certificate = ({ report }: { report: ReportVersion }) => {
         <Code>{report.hash ?? 'missing'}</Code>
         <Text>Previous approved hash:</Text>
         <Code>{report.prevHash ?? 'null (first approved version)'}</Code>
+        {submission ? (
+          <SubmissionInfo
+            submission={submission}
+            late={isSubmittedLate(submission, submissions, initialDeadline)}
+            lateReason={report.lateSubmissionReason}
+          />
+        ) : canSubmit ? (
+          <SubmitForm report={report} onSubmitted={onSubmitted} />
+        ) : null}
         <Inline space="space.100" alignBlock="center">
           <Button isDisabled={busy} onClick={verify}>
             Verify integrity
@@ -735,7 +874,10 @@ const Certificate = ({ report }: { report: ReportVersion }) => {
         </Inline>
         {result && !result.ok ? <Text>Verification failed to run: {result.error}</Text> : null}
         {result && result.ok && result.value.verified ? (
-          <Text>✅ Verified: the stored content still hashes to {result.value.computedHash.slice(0, 16)}…</Text>
+          <Text>
+            ✅ Verified: the stored content still hashes to {result.value.computedHash.slice(0, 16)}…
+            {result.value.submission ? ' and the submission record to its submission hash.' : ''}
+          </Text>
         ) : null}
         {result && result.ok && !result.value.verified ? (
           <Stack space="space.050">
@@ -746,6 +888,12 @@ const Certificate = ({ report }: { report: ReportVersion }) => {
             ) : null}
             {!result.value.prevHashMatches ? (
               <Text>prevHash no longer matches the previous approved version.</Text>
+            ) : null}
+            {result.value.submission && !result.value.submission.verified ? (
+              <Text>
+                Submission record changed: recomputed submission hash {result.value.submission.computedHash}
+                {result.value.submission.versionHashMatches ? '' : '; it no longer names this version’s hash'}
+              </Text>
             ) : null}
           </Stack>
         ) : null}
@@ -875,13 +1023,19 @@ const ReportSection = ({
   approvedReport,
   evidence,
   approvalWouldBeLate,
+  submissions,
+  initialDeadline,
   onReportChange,
+  onCaseChange,
 }: {
   report: ReportVersion | null;
   approvedReport: ReportVersion | null;
   evidence: Evidence[];
   approvalWouldBeLate: boolean;
+  submissions: Submission[];
+  initialDeadline: Date | null;
   onReportChange: (version: ReportVersion | null, people?: Record<string, string>) => void;
+  onCaseChange: (regulatoryCase: RegulatoryCase, people: Record<string, string>) => void;
 }) => {
   const fmt = useFmt();
   const name = useName();
@@ -940,7 +1094,18 @@ const ReportSection = ({
             </SectionMessage>
           ) : null}
           <ReportBody report={report} evidence={evidence} />
-          {report.status === 'approved' ? <Certificate report={report} /> : null}
+          {report.status === 'approved' ? (
+            <Certificate
+              report={report}
+              submissions={submissions}
+              initialDeadline={initialDeadline}
+              canSubmit={report.versionId === approvedReport?.versionId}
+              onSubmitted={(c, people, w) => {
+                setWarning(w ?? null);
+                onCaseChange(c, people);
+              }}
+            />
+          ) : null}
           {report.status === 'draft' ? (
             <ReviewControls
               report={report}
@@ -955,7 +1120,16 @@ const ReportSection = ({
       ) : null}
 
       {approvedReport && approvedReport.versionId !== report?.versionId ? (
-        <Certificate report={approvedReport} />
+        <Certificate
+          report={approvedReport}
+          submissions={submissions}
+          initialDeadline={initialDeadline}
+          canSubmit
+          onSubmitted={(c, people, w) => {
+            setWarning(w ?? null);
+            onCaseChange(c, people);
+          }}
+        />
       ) : null}
 
       {canDraft ? (
@@ -1070,7 +1244,15 @@ const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
  * Version history (collapsed by default): every version with how it was
  * drafted and reviewed, the approved hash chain, and Compare.
  */
-const VersionHistory = ({ count }: { count: number }) => {
+const VersionHistory = ({
+  count,
+  submissions,
+  initialDeadline,
+}: {
+  count: number;
+  submissions: Submission[];
+  initialDeadline: Date | null;
+}) => {
   const fmt = useFmt();
   const name = useName();
   const [open, setOpen] = useState(false);
@@ -1111,11 +1293,12 @@ const VersionHistory = ({ count }: { count: number }) => {
       </Inline>
       {history && !history.ok ? <Text>Could not load the history: {history.error}</Text> : null}
       {chain ? (
-        <Text color={chain.broken ? 'color.text.danger' : undefined}>{chainSummary(chain)}</Text>
+        <Text color={chain.broken ? 'color.text.danger' : undefined}>{chainSummary(chain, submissions)}</Text>
       ) : null}
       {history?.ok
         ? [...history.value].reverse().map((v) => {
-            const status = historyStatus(v, history.value.at(-1)?.versionId);
+            const sub = submissionFor(submissions, v.versionId);
+            const status = historyStatus(v, history.value.at(-1)?.versionId, !!sub);
             return (
             <Stack key={v.versionId} space="space.025">
               <Inline space="space.100" alignBlock="center">
@@ -1139,6 +1322,18 @@ const VersionHistory = ({ count }: { count: number }) => {
                   Approved by {who(v.approvedBy)} at {fmt(v.approvedAt)} · hash {shortHash(v.hash)} · prev{' '}
                   {v.prevHash ? shortHash(v.prevHash) : 'none'}
                 </Text>
+              ) : null}
+              {sub ? (
+                <Text>
+                  Submitted by {who(sub.submittedBy)} at {fmt(sub.submittedAt)} · ref {sub.regulatorReference} ·
+                  submission hash {shortHash(sub.submissionHash)}
+                </Text>
+              ) : null}
+              {sub && isSubmittedLate(sub, submissions, initialDeadline) ? (
+                <Inline space="space.050" alignBlock="center">
+                  <Lozenge appearance="moved">Submitted late</Lozenge>
+                  <Text>Reason (from approval): {v.lateSubmissionReason ?? 'none recorded at approval'}</Text>
+                </Inline>
               ) : null}
             </Stack>
             );
@@ -1258,6 +1453,11 @@ const App = () => {
                   approvedReport={approvedReport.ok ? approvedReport.value : null}
                   evidence={evidence.value.items}
                   approvalWouldBeLate={approvalWouldBeLate}
+                  submissions={regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []) : []}
+                  initialDeadline={initialDeadline}
+                  onCaseChange={(c, more) =>
+                    setData((prev) => (prev ? addPeople({ ...prev, regulatoryCase: { ok: true, value: c } }, more) : prev))
+                  }
                   onReportChange={(version, more) =>
                     setData((prev) =>
                       prev
@@ -1282,6 +1482,8 @@ const App = () => {
                 <VersionHistory
                   key={report.ok && report.value ? `${report.value.versionId}:${report.value.status}` : 'none'}
                   count={versionCount}
+                  submissions={regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []) : []}
+                  initialDeadline={initialDeadline}
                 />
               ) : null}
             </>

@@ -14,6 +14,7 @@
  */
 
 import { parseJiraDateTime } from './jiraDate';
+import type { Submission } from './submission';
 
 /** The six DORA major-incident criteria shown in the panel. */
 export const MAJOR_CRITERIA = [
@@ -58,6 +59,8 @@ export interface RegulatoryCase {
   runbookSpaceKey?: string;
   /** Report versions in creation order (report:{issueKey}:{versionId}). */
   reportVersionIds?: string[];
+  /** Approved versions recorded as submitted to the regulator, in recording order. */
+  submissions?: Submission[];
 }
 
 export type PanelState = 'no-case' | 'open' | 'classified';

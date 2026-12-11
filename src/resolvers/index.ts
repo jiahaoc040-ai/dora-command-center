@@ -12,6 +12,7 @@ import type {
   Section,
   VerifyResult,
   HistoryResult,
+  SubmitResult,
   IncidentInfo,
   RunbookLink,
 } from '../shared/types';
@@ -46,7 +47,8 @@ import {
 import { checkApproval, checkRequestChanges, isLateSubmission, requestChangesVersion } from '../domain/approval';
 import { computeDeadlines } from '../domain/deadlines';
 import { parseJiraDateTime } from '../domain/jiraDate';
-import { approveVersion, verifyVersion } from '../domain/certificate';
+import { approveVersion, createSubmission, verifyVersion } from '../domain/certificate';
+import { checkSubmission, submissionFor } from '../domain/submission';
 import { formatDualIso, resolveTimeZone, TIME_ZONE_ENV } from '../domain/time';
 import type { ReportVersion } from '../domain/reportFields';
 import {
@@ -360,6 +362,7 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
     : [unavailable, unavailable];
   const people = await displayNames([
     regulatoryCase.ok ? regulatoryCase.value?.classification?.decidedBy : undefined,
+    ...(regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []).map((s) => s.submittedBy) : []),
     ...reportPeople(report.ok ? report.value : null),
     ...reportPeople(approvedReport.ok ? approvedReport.value : null),
   ]);
@@ -659,6 +662,67 @@ resolver.define('requestReportChanges', async ({ payload, context }): Promise<Ap
   }
 });
 
+/**
+ * Mark as submitted: records that the newest approved initial notification was
+ * submitted to the regulator (reference, time, submitter from the resolver
+ * context) with submissionHash, on the case; then comments on the incident.
+ * No four-eyes rule (approval already applied it); the same user check as approve.
+ */
+resolver.define('submitReport', async ({ payload, context }): Promise<SubmitResult> => {
+  const issueKey = issueKeyFromContext(context);
+  if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
+  const submitterId: string | undefined = context.accountId;
+  try {
+    const { versionId, regulatorReference, submittedAt } = (payload ?? {}) as {
+      versionId?: unknown;
+      regulatorReference?: unknown;
+      submittedAt?: unknown;
+    };
+    const loaded = await loadVersion(issueKey, versionId);
+    if (!loaded.ok) return loaded;
+    const { regulatoryCase, version } = loaded.value;
+    const newest = await previousApproved(issueKey, regulatoryCase);
+    const check = checkSubmission({
+      version,
+      isNewestApproved: newest?.versionId === version.versionId,
+      existing: regulatoryCase.submissions ?? [],
+      submitterId,
+      regulatorReference,
+      submittedAt,
+      now: new Date(),
+    });
+    if (!check.ok) return check;
+    const submission = createSubmission(check.value);
+
+    // Re-read the case just before writing so a version saved meanwhile is kept.
+    const fresh = await getRegulatoryCase(issueKey);
+    if (!fresh.ok || !fresh.value) return { ok: false, error: fresh.ok ? `No regulatory case is open for ${issueKey}` : fresh.error };
+    if (submissionFor(fresh.value.submissions, version.versionId)) {
+      return { ok: false, error: `Version ${version.versionId} is already recorded as submitted.` };
+    }
+    const updated: RegulatoryCase = { ...fresh.value, submissions: [...(fresh.value.submissions ?? []), submission] };
+    await kvs.set(caseKey(issueKey), updated);
+
+    const name = (await fetchDisplayName(submission.submittedBy)) ?? submission.submittedBy;
+    const text =
+      `DORA initial notification ${submission.versionId} submitted to the regulator by ${name} at ` +
+      `${formatDualIso(submission.submittedAt, entityTimeZone())}. Reference: ${submission.regulatorReference}. ` +
+      `Submission hash: ${submission.submissionHash}`;
+    const comment = await addIssueComment(issueKey, text).catch((e: unknown) => ({
+      ok: false as const,
+      error: e instanceof Error ? e.message : String(e),
+    }));
+    return {
+      ok: true,
+      value: updated,
+      people: { [submission.submittedBy]: name },
+      ...(comment.ok ? {} : { warning: `Recorded as submitted, but the Jira comment could not be added: ${comment.error}` }),
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
 /** Version history: every report version of the case, read from KVS in version order. */
 resolver.define('getReportHistory', async ({ context }): Promise<HistoryResult> => {
   const issueKey = issueKeyFromContext(context);
@@ -690,7 +754,10 @@ resolver.define('verifyReport', async ({ payload, context }): Promise<VerifyResu
     const { regulatoryCase, version } = loaded.value;
     if (version.status !== 'approved') return { ok: false, error: `Version ${version.versionId} is not approved` };
     const prev = await previousApproved(issueKey, regulatoryCase, version.versionId);
-    return { ok: true, value: verifyVersion(version, prev?.hash ?? null) };
+    return {
+      ok: true,
+      value: verifyVersion(version, prev?.hash ?? null, submissionFor(regulatoryCase.submissions, version.versionId)),
+    };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

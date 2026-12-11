@@ -6,6 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { InitialNotification, ReportVersion } from './reportFields';
+import type { Submission, SubmissionContent } from './submission';
 
 /**
  * JSON with object keys sorted recursively (UTF-16 code unit order) and no
@@ -77,7 +78,37 @@ export function approveVersion(
   };
 }
 
+/** submissionHash = SHA-256(canonicalJSON({ versionId, versionHash, regulatorReference, submittedAt, submittedBy })). */
+export const submissionHash = (c: SubmissionContent): string =>
+  sha256Hex(
+    canonicalJson({
+      versionId: c.versionId,
+      versionHash: c.versionHash,
+      regulatorReference: c.regulatorReference,
+      submittedAt: c.submittedAt,
+      submittedBy: c.submittedBy,
+    }),
+  );
+
+export const createSubmission = (c: SubmissionContent): Submission => ({ ...c, submissionHash: submissionHash(c) });
+
+export interface SubmissionVerifyOutcome {
+  verified: boolean;
+  storedHash: string;
+  computedHash: string;
+  /** Whether the submission still names the version's stored hash. */
+  versionHashMatches: boolean;
+}
+
+/** Recomputes a stored submission's hash and checks it still points at the version's hash. */
+export function verifySubmission(s: Submission, v: ReportVersion): SubmissionVerifyOutcome {
+  const computedHash = submissionHash(s);
+  const versionHashMatches = s.versionId === v.versionId && s.versionHash === (v.hash ?? null);
+  return { verified: computedHash === s.submissionHash && versionHashMatches, storedHash: s.submissionHash, computedHash, versionHashMatches };
+}
+
 export interface VerifyOutcome {
+  /** The approval hash and chain; a recorded submission must verify too. */
   verified: boolean;
   storedHash: string | null;
   computedHash: string;
@@ -85,13 +116,15 @@ export interface VerifyOutcome {
   mismatchedFields: string[];
   /** Whether prevHash still equals the stored hash of the previous approved version. */
   prevHashMatches: boolean;
+  /** Present when the version is recorded as submitted. */
+  submission?: SubmissionVerifyOutcome;
 }
 
 /**
  * Recomputes the hash of an approved version as read back from storage.
  * expectedPrevHash: the stored hash of the previous approved version (null if none).
  */
-export function verifyVersion(v: ReportVersion, expectedPrevHash: string | null): VerifyOutcome {
+export function verifyVersion(v: ReportVersion, expectedPrevHash: string | null, submission?: Submission | null): VerifyOutcome {
   const input: CertificateInput = {
     body: v.body,
     approvedBy: v.approvedBy ?? '',
@@ -107,11 +140,13 @@ export function verifyVersion(v: ReportVersion, expectedPrevHash: string | null)
     : [];
   const prevHashMatches = (v.prevHash ?? null) === expectedPrevHash;
   const storedHash = v.hash ?? null;
+  const sub = submission ? verifySubmission(submission, v) : undefined;
   return {
-    verified: storedHash === computedHash && prevHashMatches,
+    verified: storedHash === computedHash && prevHashMatches && (sub?.verified ?? true),
     storedHash,
     computedHash,
     mismatchedFields,
     prevHashMatches,
+    ...(sub ? { submission: sub } : {}),
   };
 }

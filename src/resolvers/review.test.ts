@@ -61,7 +61,7 @@ const ctx = (accountId: string) => ({ accountId, extension: { issue: { key: 'NBO
 const call = async <T>(name: string, accountId: string, payload?: unknown) =>
   (await definitions.get(name)!({ payload, context: ctx(accountId) })) as T;
 
-type Version = { versionId: string; status: string; hash?: string; prevHash: string | null; approvedBy?: string; body: Record<string, { value: unknown }> };
+type Version = { versionId: string; status: string; hash?: string; prevHash: string | null; approvedBy?: string; approvedAt?: string; body: Record<string, { value: unknown }> };
 type Res = { ok: boolean; error?: string; value?: Version; warning?: string; people?: Record<string, string> };
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
@@ -250,5 +250,64 @@ describe('classifyAsMajor with classifiedMajorAt', () => {
     );
     expect(ok.value.classifiedMajorAt).toBe(at);
     expect(ok.people).toEqual({ 'acc-drafter': 'Dana Drafter' });
+  });
+});
+
+describe('submission to the regulator', () => {
+  type Sub = { versionId: string; versionHash: string; regulatorReference: string; submittedAt: string; submittedBy: string; submissionHash: string };
+  type SubRes = { ok: boolean; error?: string; warning?: string; value?: { submissions?: Sub[]; reportVersionIds?: string[] }; people?: Record<string, string> };
+  type VerifyRes = { ok: boolean; value: { verified: boolean; submission?: { verified: boolean; versionHashMatches: boolean } } };
+
+  const approveV1 = async () => {
+    await skeleton();
+    return (await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 })).value!;
+  };
+
+  it('records the submission with its hash on the case, comments, and verify covers it', async () => {
+    const v1 = await approveV1();
+    posted.length = 0;
+    const at = new Date().toISOString();
+    const r = await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: ' BaFin-2026-0042 ', submittedAt: at });
+    expect(r.ok).toBe(true);
+    const sub = r.value!.submissions![0];
+    expect(sub).toMatchObject({ versionId: 'v1', versionHash: v1.hash, regulatorReference: 'BaFin-2026-0042', submittedBy: 'acc-approver' });
+    expect(sub.submissionHash).toMatch(/^[0-9a-f]{64}$/);
+    expect((store.get('case:NBOPS-1') as { submissions: Sub[] }).submissions).toEqual([sub]);
+    // The version itself is not rewritten.
+    expect(store.get('report:NBOPS-1:v1')).toEqual(v1);
+
+    expect(posted).toHaveLength(1);
+    expect(JSON.stringify(posted[0].body)).toMatch(
+      new RegExp(
+        `DORA initial notification v1 submitted to the regulator by Alex Approver at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC \\(.*CET\\)\\. ` +
+          `Reference: BaFin-2026-0042\\. Submission hash: ${sub.submissionHash}`,
+      ),
+    );
+
+    const ok = await call<VerifyRes>('verifyReport', 'acc-x', { versionId: 'v1' });
+    expect(ok.value).toMatchObject({ verified: true, submission: { verified: true } });
+    const c = store.get('case:NBOPS-1') as { submissions: Sub[] };
+    c.submissions[0].regulatorReference = 'BaFin-2026-9999';
+    const bad = await call<VerifyRes>('verifyReport', 'acc-x', { versionId: 'v1' });
+    expect(bad.value).toMatchObject({ verified: false, submission: { verified: false, versionHashMatches: true } });
+  });
+
+  it('refuses a second submission, a draft, a missing reference and a time before approval', async () => {
+    const v1 = await approveV1();
+    expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: '', submittedAt: new Date().toISOString() })).error).toMatch(/reference is required/);
+    const before = new Date(new Date(v1.approvedAt!).getTime() - 60_000).toISOString();
+    expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: before })).error).toMatch(/before the approval/);
+    expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() })).ok).toBe(true);
+    expect((await call<SubRes>('submitReport', 'acc-drafter', { versionId: 'v1', regulatorReference: 'R2', submittedAt: new Date().toISOString() })).error).toMatch(/already recorded/);
+    await skeleton();
+    expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v2', regulatorReference: 'R', submittedAt: new Date().toISOString() })).error).toMatch(/not approved/);
+  });
+
+  it('a failed Jira comment does not undo the submission', async () => {
+    await approveV1();
+    commentStatus = 403;
+    const r = await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() });
+    expect(r.ok).toBe(true);
+    expect(r.warning).toMatch(/comment could not be added/);
   });
 });

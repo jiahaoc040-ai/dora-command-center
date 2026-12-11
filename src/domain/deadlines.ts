@@ -105,6 +105,9 @@ export function computeDeadlines(input: DeadlineInput): DeadlineResult {
   };
 }
 
+/** Label of a deadline's basis: counted from an actual submission, or projected. */
+export const basisLabel = (basis: DeadlineBasis): string => (basis === 'submitted' ? 'from submission' : 'projected');
+
 /** Milliseconds left until `deadline` (negative once overdue). */
 export function msRemaining(deadline: Date, now: Date): number {
   return deadline.getTime() - now.getTime();
@@ -127,11 +130,18 @@ export function formatRemaining(ms: number): string {
  * approved), or pending.
  */
 export type DeadlineState =
+  | { kind: 'submitted'; submittedAt: Date; late: boolean }
   | { kind: 'approved'; approvedAt: Date; late: boolean }
   | { kind: 'overdue'; overdueMs: number }
   | { kind: 'pending'; remainingMs: number };
 
-export function deadlineState(deadline: Date, now: Date, approvedAt?: Date | null): DeadlineState {
+export function deadlineState(
+  deadline: Date,
+  now: Date,
+  approvedAt?: Date | null,
+  submittedAt?: Date | null,
+): DeadlineState {
+  if (submittedAt) return { kind: 'submitted', submittedAt, late: submittedAt.getTime() > deadline.getTime() };
   if (approvedAt) return { kind: 'approved', approvedAt, late: approvedAt.getTime() > deadline.getTime() };
   const ms = deadline.getTime() - now.getTime();
   return ms < 0 ? { kind: 'overdue', overdueMs: -ms } : { kind: 'pending', remainingMs: ms };
