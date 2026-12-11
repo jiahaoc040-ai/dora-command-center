@@ -914,7 +914,11 @@ const VERSION_STATUS_UI: Record<string, { text: string; appearance: 'default' | 
 /** Shared version-status lozenge. Unknown backend values keep their raw text. */
 const VersionStatus = ({ status }: { status: string }) => {
   const mapped = VERSION_STATUS_UI[status] ?? { text: status, appearance: 'default' as const };
-  return <Lozenge appearance={mapped.appearance}>{mapped.text}</Lozenge>;
+  return (
+    <Lozenge appearance={mapped.appearance} maxWidth={400}>
+      {mapped.text}
+    </Lozenge>
+  );
 };
 
 /**
@@ -947,12 +951,10 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
       if (!key) {
         return (
           <Stack key={annex} space="space.050">
-            <Inline space="space.100" alignBlock="center">
-              <Strong>
-                {annex} {label}
-              </Strong>
-              {isFactOnly(entry) ? <FactOnly /> : null}
-            </Inline>
+            <Strong>
+              {annex} {label}
+            </Strong>
+            {isFactOnly(entry) ? <FactOnly /> : null}
             <Text>{NOT_IN_MVP_TEXT}</Text>
           </Stack>
         );
@@ -961,12 +963,12 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
       if (field.status === 'not-applicable') {
         return (
           <Stack key={key} space="space.050">
-            <Inline space="space.100" alignBlock="center">
-              <Strong>
-                {annex} {label}
-              </Strong>
-              <Lozenge>not applicable</Lozenge>
-            </Inline>
+            <Strong>
+              {annex} {label}
+            </Strong>
+            <Lozenge appearance="default" maxWidth={400}>
+              not applicable
+            </Lozenge>
             <Text color="color.text.subtlest">{NOT_APPLICABLE_TEXT}</Text>
           </Stack>
         );
@@ -991,15 +993,13 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
           : fieldValueText(key, valueWithSpecification(field) as ReportField<unknown>['value'], fmt);
       return (
         <Stack key={key} space="space.050">
-          <Inline space="space.100" alignBlock="center" spread="space-between">
-            <Inline space="space.100" alignBlock="center">
-              <Strong>
-                {annex} {label}
-              </Strong>
-              {isFactOnly(entry) ? <FactOnly /> : null}
-            </Inline>
-            <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
-          </Inline>
+          <Strong>
+            {annex} {label}
+          </Strong>
+          {isFactOnly(entry) ? <FactOnly /> : null}
+          <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]} maxWidth={400}>
+            {field.status}
+          </Lozenge>
           {field.status !== 'unknown' &&
           TIME_FIELD_KEYS.has(key) &&
           typeof field.value === 'string' &&
@@ -1753,7 +1753,7 @@ const VersionHistory = ({
             const status = historyStatus(v, history.value.at(-1)?.versionId, !!sub);
             return (
             <Stack key={v.versionId} space="space.025">
-              <Inline space="space.100" alignBlock="center">
+              <Inline space="space.100" alignBlock="center" shouldWrap>
                 <Strong>{historyLabel(v)}</Strong>
                 <Text>(version id {v.versionId})</Text>
                 <VersionStatus
@@ -1763,6 +1763,8 @@ const VersionHistory = ({
                       : status
                   }
                 />
+              </Inline>
+              <Inline space="space.050" alignBlock="center" shouldWrap>
                 <Text>
                   {v.draftedBy === 'rovo-agent'
                     ? `Rovo, requested by ${who(v.requestedBy ?? v.createdBy)}`
