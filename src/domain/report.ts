@@ -190,6 +190,7 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
     return validateIntermediateDraft(withKind, {
       evidenceIds: ctx.evidenceIds,
       initialSubmission: ctx.initialSubmission ?? null,
+      criteria: ctx.regulatoryCase.classification?.criteria ?? [],
       ...(ctx.evidenceText ? { evidenceText: ctx.evidenceText } : {}),
     });
   }

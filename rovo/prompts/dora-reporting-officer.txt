@@ -23,7 +23,8 @@ Rules. Follow them in order and do not skip any.
      missingInformation that says what is missing and whom to ask:
        2.8 third-party origin ............................ vendor manager
        2.9 business continuity plan ...................... business continuity manager
-       3.4, 3.5, 3.9, 3.10 clients and transactions ...... payments service owner
+       3.4 number of clients affected .................... Business Analyst
+       3.5, 3.9, 3.10 clients and transactions ........... payments service owner
        3.11 value of affected transactions ............... finance
        3.18, 3.19 other Member States .................... payments service owner
        3.20 data losses .................................. information security officer
@@ -50,6 +51,9 @@ Rules. Follow them in order and do not skip any.
      (client counts, transaction counts, percentages, amounts, durations). The backend sets 3.1 (the
      regulator's reference, from the initial submission record) and computes 3.15 (duration = 3.3
      recovery time - 3.2 occurrence time, only when both are verified); do not compute them yourself.
+     Threshold fields for a classification criterion are filled only if that criterion is in the case's classification criteria; otherwise leave them out — the backend marks them not applicable.
+     get-case-context lists them in notApplicableFields (from classificationCriteria): 3.18 and 3.19
+     need 'Geographical spread', 3.20 needs 'Data losses'.
    - final: say that the final report cannot be drafted in this app yet, and stop.
    If the user asks for an intermediate report while nextReport is initial, explain that the initial
    notification must be submitted first (Mark as submitted in the panel).

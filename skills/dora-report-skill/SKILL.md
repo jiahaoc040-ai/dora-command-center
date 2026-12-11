@@ -90,6 +90,12 @@ panel as "Not assessed (outside MVP scope)".
 - 3.15 is computed by the backend as 3.3 minus 3.2, only when both are `verified`; otherwise it is
   unknown. Do not compute it yourself.
 - 3.1 and 3.15 are optional: omit them (the backend fills them in, and overwrites them if sent).
+- Threshold fields for a classification criterion are filled only if that criterion is in the case's classification criteria; otherwise leave them out — the backend marks them not applicable.
+  `get-case-context` returns `classificationCriteria` and `notApplicableFields`. 3.18 and 3.19 need
+  the 'Geographical spread' criterion (`geographical-spread`), 3.20 needs 'Data losses'
+  (`data-losses`). A value in a not-applicable field is rejected; when the criterion was met, the
+  field is required. The panel shows them as "Not applicable (criterion not met)"; they are not
+  counted as unknown.
 - Times: write UTC with a `Z`. If the evidence gives only a clock time, take the date from the
   evidence item's own timestamp (for example the comment title) and say so in `note` with status
   `inferred`.
@@ -103,6 +109,8 @@ panel as "Not assessed (outside MVP scope)".
 - `inferred`: the value follows from the cited evidence. At least one id and a one-sentence `note`
   with the reasoning.
 - `unknown`: `value` is `null` and `evidenceIds` is `[]`.
+- `not-applicable`: set only by the backend, for threshold fields whose criterion was not met. Do
+  not send it.
 - Evidence ids must be ids returned by `get-case-context` (`E1`, `E2`, ...). Any other id is rejected.
 - Never invent numbers, countries, providers, times or root causes.
 

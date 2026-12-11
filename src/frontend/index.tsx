@@ -51,6 +51,7 @@ import {
   INTERMEDIATE_ANNEX,
   isCountryCodeList,
   isFactOnly,
+  NOT_APPLICABLE_TEXT,
   NOT_IN_MVP_TEXT,
   REPORT_FIELDS,
   REPORT_KIND_LABEL,
@@ -666,6 +667,7 @@ const FIELD_STATUS_APPEARANCE: Record<FieldStatus, 'success' | 'moved' | 'defaul
   verified: 'success',
   inferred: 'moved',
   unknown: 'default',
+  'not-applicable': 'default',
 };
 
 const fieldValueText = (
@@ -741,6 +743,19 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
         );
       }
       const field = fieldOf(report.body, key);
+      if (field.status === 'not-applicable') {
+        return (
+          <Stack key={key} space="space.050">
+            <Inline space="space.100" alignBlock="center">
+              <Strong>
+                {annex} {label}
+              </Strong>
+              <Lozenge>not applicable</Lozenge>
+            </Inline>
+            <Text color="color.text.subtlest">{NOT_APPLICABLE_TEXT}</Text>
+          </Stack>
+        );
+      }
       // Backend-set fields show where the value comes from instead of evidence ids.
       const source = backendSourceText(report.kind, key, field, versionKinds);
       return (

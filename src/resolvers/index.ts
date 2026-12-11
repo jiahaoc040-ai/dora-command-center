@@ -421,7 +421,7 @@ resolver.define('generateSkeleton', async ({ context }): Promise<ReportResult> =
     const initialSubmission = firstSubmission(c.value.submissions, 'initial');
     const skeleton =
       draftKind(c.value.submissions) === 'intermediate' && initialSubmission
-        ? generateIntermediateSkeleton(initialSubmission)
+        ? generateIntermediateSkeleton(initialSubmission, c.value.classification?.criteria ?? [])
         : generateSkeleton(c.value, ev.value.items);
     const validated = validateReportDraft(skeleton, {
       regulatoryCase: c.value,

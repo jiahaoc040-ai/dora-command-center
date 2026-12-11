@@ -25,7 +25,8 @@ function classifiedCase(): RegulatoryCase {
     now: new Date('2026-12-10T09:40:00Z'),
   });
   return classifyAsMajor(open, {
-    criteria: ['critical-services', 'clients-transactions'],
+    // The NovaBank demo classification: no data losses, so 3.20 is not applicable.
+    criteria: ['clients-transactions', 'geographical-spread', 'critical-services'],
     rationale: 'SEPA Instant Payments unavailable.',
     decidedBy: 'account-123',
     now: new Date('2026-12-10T10:00:00Z'),
@@ -133,12 +134,12 @@ describe('intermediate schema', () => {
   it('same status rules as the initial notification', () => {
     const d = agentDraft();
     d.transactionsValue = { value: 1_000_000, evidenceIds: [], status: 'verified' };
-    d.dataLosses = { value: null, evidenceIds: ['E9'], status: 'unknown' };
+    d.otherAuthoritiesReported = { value: null, evidenceIds: ['E9'], status: 'unknown' };
     d.incidentTypes = { value: ['System failure'], evidenceIds: ['E3'], status: 'inferred' };
     const errors = errorsOf(validateReportDraft(d, ctx()));
     expect(errors).toContain('3.11 transactionsValue: status "verified" must cite at least one evidence id');
-    expect(errors).toContain('3.20 dataLosses.evidenceIds: "E9" is not in the evidence registry');
-    expect(errors).toContain('3.20 dataLosses: status "unknown" requires an empty evidenceIds list');
+    expect(errors).toContain('3.31 otherAuthoritiesReported.evidenceIds: "E9" is not in the evidence registry');
+    expect(errors).toContain('3.31 otherAuthoritiesReported: status "unknown" requires an empty evidenceIds list');
     expect(errors).toContain('3.23 incidentTypes: cannot be inferred without a note');
   });
 
@@ -150,9 +151,11 @@ describe('intermediate schema', () => {
 
   it('every unknown field is listed in missingInformation with its Annex I number', () => {
     const body = bodyOf(validateReportDraft(agentDraft(), ctx()));
-    expect(statusCounts(body)).toEqual({ verified: 9, inferred: 2, unknown: 6 });
+    // 3.20 is not applicable (no data-losses criterion): not counted, not listed
+    expect(statusCounts(body)).toEqual({ verified: 9, inferred: 2, unknown: 5 });
+    expect(body.dataLosses.status).toBe('not-applicable');
     expect(body.missingInformation).toContain('Value of affected transactions (Annex I 3.11): not supported by collected evidence');
-    expect(body.missingInformation).toHaveLength(6);
+    expect(body.missingInformation).toHaveLength(5);
   });
 });
 
@@ -213,11 +216,12 @@ describe('kind routing and preconditions', () => {
 });
 
 describe('generateIntermediateSkeleton', () => {
-  it('3.1 from the submission, everything else unknown, valid by the same rules', () => {
-    const skeleton = generateIntermediateSkeleton(initialSubmission);
+  it('3.1 from the submission, 3.20 not applicable, everything else unknown, valid by the same rules', () => {
+    const skeleton = generateIntermediateSkeleton(initialSubmission, ['clients-transactions', 'geographical-spread', 'critical-services']);
     expect(skeleton.competentAuthorityReference.value).toBe('BaFin-2026-0042');
-    expect(statusCounts(skeleton)).toEqual({ verified: 1, inferred: 0, unknown: 16 });
-    expect(skeleton.missingInformation).toHaveLength(16);
+    expect(skeleton.dataLosses.status).toBe('not-applicable');
+    expect(statusCounts(skeleton)).toEqual({ verified: 1, inferred: 0, unknown: 15 });
+    expect(skeleton.missingInformation).toHaveLength(15);
     const r = validateReportDraft(skeleton, ctx());
     expect(bodyOf(r)).toEqual(skeleton);
   });
@@ -233,8 +237,10 @@ describe('dora-report-skill references (intermediate)', () => {
   it('example-intermediate-report.json validates against a registry with E1-E4', () => {
     const example = readFileSync(join(dir, 'example-intermediate-report.json'), 'utf8');
     const body = bodyOf(validateReportDraft(example, ctx()));
-    expect(statusCounts(body)).toEqual({ verified: 7, inferred: 2, unknown: 8 });
+    expect(statusCounts(body)).toEqual({ verified: 7, inferred: 2, unknown: 7 });
     expect(body.duration.value).toBe('00:01:45');
+    // the example's 3.20 entry is dropped from missingInformation: 3.20 is not applicable here
+    expect(body.missingInformation.some((m) => m.includes('3.20'))).toBe(false);
   });
 });
 
@@ -262,10 +268,15 @@ describe('fact-only fields in the intermediate report', () => {
   });
 
   it('3.18, 3.20 and 3.34 cannot be inferred either', () => {
+    // 3.20 with a data-losses classification (it is not applicable otherwise)
+    const withDataLosses = () => ({
+      ...ctx(),
+      regulatoryCase: { ...ctx().regulatoryCase, classification: { ...ctx().regulatoryCase.classification!, criteria: ['data-losses' as const, 'geographical-spread' as const] } },
+    });
     for (const [key, value] of [['memberStateImpactTypes', ['clients']], ['dataLosses', ['availability']], ['temporaryActionsDescription', 'Rollback']] as const) {
       const d = agentDraft();
       (d as Record<string, unknown>)[key] = { value, evidenceIds: ['E1'], status: 'inferred', note: 'From E1.' };
-      expect(errorsOf(validateReportDraft(d, ctx()))).toEqual([expect.stringMatching(new RegExp(`^3\\.\\d+ ${key}: is fact-only`))]);
+      expect(errorsOf(validateReportDraft(d, withDataLosses()))).toEqual([expect.stringMatching(new RegExp(`^3\\.\\d+ ${key}: is fact-only`))]);
     }
   });
 });
@@ -334,5 +345,77 @@ describe('prompt and skill rules for numbers', () => {
   it('the prompt sends 3.31 questions to the Regulatory Reporting Lead and lists the numbers as fact-only', () => {
     expect(prompt).toMatch(/3\.31 reporting to other authorities \.+ Regulatory Reporting Lead/);
     expect(prompt).toContain('3.4 (clients), 3.5 (% of clients), 3.9 (transactions), 3.10 (% of transactions), 3.11 (value of transactions)');
+  });
+});
+
+describe('threshold fields of a classification criterion (rehearsal: 3.20 filled without a data-losses criterion)', () => {
+  // ctx(): classified on clients/transactions, geographical spread and critical services (no data losses)
+  const withCriteria = (criteria: Array<'clients-transactions' | 'geographical-spread' | 'critical-services' | 'data-losses'>) => {
+    const c = ctx();
+    return { ...c, regulatoryCase: { ...c.regulatoryCase, classification: { ...c.regulatoryCase.classification!, criteria } } };
+  };
+
+  it('3.20 with a value is rejected when the data-losses criterion was not met', () => {
+    const d = agentDraft();
+    d.dataLosses = { value: ['availability'], evidenceIds: ['E1'], status: 'verified' };
+    const r = validateReportDraft(d, ctx());
+    if (r.ok) throw new Error('expected SCHEMA_INVALID');
+    expect(r.fieldErrors).toEqual([
+      {
+        field: '3.20 dataLosses',
+        problem: 'is not applicable: the ‘Data losses’ criterion was not met',
+        fix: "3.20 applies only when the 'Data losses' criterion was met; this case was classified on: Clients / transactions affected, Geographical spread, Critical services affected. Leave 3.20 empty (not applicable).",
+      },
+    ]);
+  });
+
+  it('left out (or empty), 3.20 is set to not-applicable by the backend', () => {
+    const d = agentDraft();
+    delete d.dataLosses;
+    const body = bodyOf(validateReportDraft(d, ctx()));
+    expect(body.dataLosses).toEqual({
+      value: null,
+      evidenceIds: [],
+      status: 'not-applicable',
+      note: 'The ‘Data losses’ classification criterion was not met',
+    });
+    // an empty field sent by the agent is overwritten the same way
+    expect(bodyOf(validateReportDraft(agentDraft(), ctx())).dataLosses.status).toBe('not-applicable');
+  });
+
+  it('with the data-losses criterion, 3.20 can be filled, and is required', () => {
+    const d = agentDraft();
+    d.dataLosses = { value: ['availability'], evidenceIds: ['E1'], status: 'verified' };
+    const all = withCriteria(['clients-transactions', 'geographical-spread', 'critical-services', 'data-losses']);
+    expect(bodyOf(validateReportDraft(d, all)).dataLosses).toEqual({ value: ['availability'], evidenceIds: ['E1'], status: 'verified' });
+    delete d.dataLosses;
+    expect(errorsOf(validateReportDraft(d, all))).toEqual(['3.20 dataLosses: is missing']);
+  });
+
+  it('3.18 and 3.19 follow the geographical-spread criterion', () => {
+    const body = bodyOf(validateReportDraft({ ...agentDraft(), memberStateImpactTypes: undefined, memberStateImpactDescription: undefined }, withCriteria(['critical-services'])));
+    expect([body.memberStateImpactTypes.status, body.memberStateImpactDescription.status]).toEqual(['not-applicable', 'not-applicable']);
+    expect(errorsOf(validateReportDraft(agentDraft(), withCriteria(['critical-services'])))).toEqual([
+      '3.18 memberStateImpactTypes: is not applicable: the ‘Geographical spread’ criterion was not met',
+      '3.19 memberStateImpactDescription: is not applicable: the ‘Geographical spread’ criterion was not met',
+    ]);
+  });
+
+  it('not-applicable fields are not counted as unknown (approval acknowledgement) nor listed as missing', () => {
+    const d = agentDraft();
+    d.missingInformation = ['Data losses (Annex I 3.20): ask the information security officer.'];
+    const body = bodyOf(validateReportDraft(d, ctx()));
+    const counts = statusCounts(body);
+    expect(counts).toEqual({ verified: 9, inferred: 2, unknown: 5 });
+    expect(Object.keys(counts)).not.toContain('not-applicable');
+    expect(body.missingInformation.some((m) => m.includes('3.20'))).toBe(false);
+  });
+
+  it('the agent cannot mark an applicable field not-applicable', () => {
+    const d = agentDraft();
+    d.otherAuthoritiesReported = { value: null, evidenceIds: [], status: 'not-applicable' };
+    expect(errorsOf(validateReportDraft(d, ctx()))).toEqual([
+      '3.31 otherAuthoritiesReported: status "not-applicable" is only for threshold fields whose classification criterion was not met',
+    ]);
   });
 });

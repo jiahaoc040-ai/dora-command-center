@@ -9,7 +9,7 @@ export const fieldSchema = <T extends z.ZodTypeAny>(value: T) =>
   z.object({
     value: value.nullable(),
     evidenceIds: z.array(z.string()),
-    status: z.enum(['verified', 'inferred', 'unknown']),
+    status: z.enum(['verified', 'inferred', 'unknown', 'not-applicable']),
     note: z.string().optional(),
   });
 
@@ -87,6 +87,14 @@ export function fieldRuleErrors(
         err(`${key}.evidenceIds`, `"${id}" is not in the evidence registry`, `Cite only evidence ids from get-case-context: ${known}.`);
       }
     }
+    if (f.status === 'not-applicable') {
+      err(
+        key,
+        'status "not-applicable" is only for threshold fields whose classification criterion was not met',
+        `Use "verified", "inferred" or "unknown"; for an unknown value, ${UNKNOWN_FIX}.`,
+      );
+      continue;
+    }
     if (f.status === 'unknown') {
       if (f.value !== null) {
         err(key, 'status "unknown" requires value null', 'Set value to null, or cite evidence and use status "verified" or "inferred".');
@@ -144,7 +152,18 @@ export function factOnlyErrors(body: ReportBody): FieldError[] {
 /** One line per error, for logs and the panel: "2.9 bcpActivated: problem". */
 export const fieldErrorText = (e: FieldError): string => `${e.field}: ${e.problem}`;
 
-/** Agent entries first (trimmed, de-duplicated), then one entry per unknown field not already mentioned. */
+/** Whether a missingInformation entry is about a field (its key, its name, or "Annex I 3.20"). */
+function mentions(entry: string, f: { key: string; label: string; annex: string }): boolean {
+  const l = entry.toLowerCase();
+  // "Annex I 2.1" must not match "Annex I 2.10".
+  const byNumber = new RegExp(`annex i ${f.annex.replace('.', '\\.')}(?![0-9])`);
+  return l.includes(f.key.toLowerCase()) || l.includes(f.label.toLowerCase()) || byNumber.test(l);
+}
+
+/**
+ * Agent entries first (trimmed, de-duplicated; entries about not-applicable
+ * fields dropped), then one entry per unknown field not already mentioned.
+ */
 export function completeMissingInformation(body: ReportBody): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -155,16 +174,11 @@ export function completeMissingInformation(body: ReportBody): string[] {
       out.push(t);
     }
   };
-  body.missingInformation.forEach(push);
-  for (const { key, label, annex } of fieldsFor(body.kind)) {
-    if (fieldOf(body, key).status !== 'unknown') continue;
-    // "Annex I 2.1" must not match "Annex I 2.10".
-    const byNumber = new RegExp(`annex i ${annex.replace('.', '\\.')}(?![0-9])`);
-    const mentioned = out.some((m) => {
-      const l = m.toLowerCase();
-      return l.includes(key.toLowerCase()) || l.includes(label.toLowerCase()) || byNumber.test(l);
-    });
-    if (!mentioned) push(`${label} (Annex I ${annex}): not supported by collected evidence`);
+  const notApplicable = fieldsFor(body.kind).filter((f) => fieldOf(body, f.key).status === 'not-applicable');
+  body.missingInformation.filter((m) => !notApplicable.some((f) => mentions(m, f))).forEach(push);
+  for (const f of fieldsFor(body.kind)) {
+    if (fieldOf(body, f.key).status !== 'unknown') continue;
+    if (!out.some((m) => mentions(m, f))) push(`${f.label} (Annex I ${f.annex}): not supported by collected evidence`);
   }
   return out;
 }

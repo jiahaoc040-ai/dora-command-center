@@ -8,6 +8,8 @@ import {
   DATA_LOSS_TYPES,
   INCIDENT_TYPES,
   INTERMEDIATE_BACKEND_FIELD_KEYS,
+  INTERMEDIATE_FIELDS,
+  notApplicableFields,
   type IntermediateFieldKey,
   MEMBER_STATE_IMPACT_TYPES,
   OTHER_AUTHORITIES,
@@ -16,6 +18,7 @@ import {
 } from './reportFields';
 import { completeMissingInformation, factOnlyErrors, type FieldError, fieldRuleErrors, fieldSchema, invalid, unknownField, zodErrors, type ValidationResult } from './reportRules';
 import type { Submission } from './submission';
+import { MAJOR_CRITERIA } from './regulatoryCase';
 
 /** Fields the backend always sets; agent values are discarded. */
 export const INTERMEDIATE_BACKEND_FIELDS = INTERMEDIATE_BACKEND_FIELD_KEYS;
@@ -67,10 +70,18 @@ export const IntermediateReportSchema = z.object({
   missingInformation: z.array(z.string()),
 });
 
-/** What the agent may send: the backend fields (3.1, 3.15) are optional and may hold anything (filled in or overwritten). */
+/**
+ * What the agent may send: the backend fields (3.1, 3.15) are optional and may
+ * hold anything (filled in or overwritten). The criterion-dependent fields
+ * (3.18, 3.19, 3.20) are optional here; whether they are required depends on
+ * the case's classification criteria (criterionErrors).
+ */
 const AgentIntermediateSchema = IntermediateReportSchema.extend({
   competentAuthorityReference: z.unknown().optional(),
   duration: z.unknown().optional(),
+  memberStateImpactTypes: IntermediateReportSchema.shape.memberStateImpactTypes.optional(),
+  memberStateImpactDescription: IntermediateReportSchema.shape.memberStateImpactDescription.optional(),
+  dataLosses: IntermediateReportSchema.shape.dataLosses.optional(),
   missingInformation: z.array(z.string()).default([]),
 });
 
@@ -134,6 +145,8 @@ export interface IntermediateContext {
   evidenceIds: ReadonlySet<string>;
   /** Evidence id -> title and excerpt, for the quantity reuse check (skipped without it). */
   evidenceText?: ReadonlyMap<string, string>;
+  /** The case's classification criteria (ids); threshold fields of other criteria are not applicable. */
+  criteria: ReadonlyArray<string>;
   /** The first submission of the initial notification; required. */
   initialSubmission: Submission | null;
 }
@@ -152,8 +165,17 @@ export function validateIntermediateDraft(parsedJson: unknown, ctx: Intermediate
   const parsed = AgentIntermediateSchema.safeParse(parsedJson);
   if (!parsed.success) return invalid(zodErrors(parsed.error, 'intermediate'));
 
-  const body = withIntermediateBackendFields(parsed.data as unknown as IntermediateReport, ctx.initialSubmission);
-  const errors = [...fieldRuleErrors(body, INTERMEDIATE_BACKEND_FIELDS, ctx.evidenceIds), ...factOnlyErrors(body)];
+  const sent = parsed.data as unknown as Partial<IntermediateReport>;
+  const criterionFieldErrors = criterionErrors(sent, ctx.criteria);
+  // A required threshold field that is missing cannot be checked further.
+  if (criterionFieldErrors.some((e) => e.problem === 'is missing')) return invalid(criterionFieldErrors);
+  const body = withIntermediateBackendFields(withNotApplicable(sent as IntermediateReport, ctx.criteria), ctx.initialSubmission);
+  const errors = [
+    ...criterionFieldErrors,...fieldRuleErrors(
+      body,
+      [...INTERMEDIATE_BACKEND_FIELDS, ...notApplicableFields('intermediate', ctx.criteria).map((f) => f.key)],
+      ctx.evidenceIds,
+    ), ...factOnlyErrors(body)];
   const { occurredAt, recoveredAt } = body;
   if (occurredAt.value && recoveredAt.value && Date.parse(recoveredAt.value) < Date.parse(occurredAt.value)) {
     errors.push({
@@ -165,6 +187,60 @@ export function validateIntermediateDraft(parsedJson: unknown, ctx: Intermediate
   errors.push(...quantityReuseErrors(body, ctx.evidenceText));
   if (errors.length) return invalid(errors);
   return { ok: true, body: { ...body, missingInformation: completeMissingInformation(body) } };
+}
+
+// ---------------------------------------------------------------------------
+// Criterion-dependent fields (Annex II "Yes, if '…' criterion is met")
+// ---------------------------------------------------------------------------
+
+const criterionLabel = (id: string): string => MAJOR_CRITERIA.find((c) => c.id === id)?.label ?? id;
+
+const criteriaText = (criteria: ReadonlyArray<string>): string =>
+  criteria.length ? criteria.map(criterionLabel).join(', ') : 'no criteria';
+
+/** The empty field the backend stores for a threshold field whose criterion was not met. */
+export const notApplicableField = (criterion: string): ReportField => ({
+  value: null,
+  evidenceIds: [],
+  status: 'not-applicable',
+  note: `The ‘${criterionLabel(criterion)}’ classification criterion was not met`,
+});
+
+/**
+ * Threshold fields: when their criterion is not among the case's criteria they
+ * must be left out (or empty); when it is, they are required like any field.
+ */
+export function criterionErrors(sent: Partial<IntermediateReport>, criteria: ReadonlyArray<string>): FieldError[] {
+  const errors: FieldError[] = [];
+  for (const f of INTERMEDIATE_FIELDS) {
+    if (!f.criterion) continue;
+    const field = (sent as Record<string, ReportField<unknown> | undefined>)[f.key];
+    const met = criteria.includes(f.criterion);
+    if (!met && field && field.value !== null && field.value !== undefined) {
+      errors.push({
+        field: `${f.annex} ${f.key}`,
+        problem: `is not applicable: the ‘${criterionLabel(f.criterion)}’ criterion was not met`,
+        fix: `${f.annex} applies only when the '${criterionLabel(f.criterion)}' criterion was met; this case was classified on: ${criteriaText(criteria)}. Leave ${f.annex} empty (not applicable).`,
+      });
+    }
+    if (met && !field) {
+      errors.push({
+        field: `${f.annex} ${f.key}`,
+        problem: 'is missing',
+        fix: `The ‘${criterionLabel(f.criterion)}’ criterion was met, so ${f.annex} is required. Add the field as { "value", "evidenceIds", "status" }; if the evidence does not support a value, use status "unknown" with value null and evidenceIds [].`,
+      });
+    }
+  }
+  return errors;
+}
+
+/** Sets the threshold fields of criteria the case was not classified on to not-applicable. */
+export function withNotApplicable(body: IntermediateReport, criteria: ReadonlyArray<string>): IntermediateReport {
+  const out = { ...body } as unknown as Record<string, ReportField<unknown>>;
+  for (const f of INTERMEDIATE_FIELDS) {
+    if (f.criterion && !criteria.includes(f.criterion)) out[f.key] = notApplicableField(f.criterion);
+  }
+  return out as unknown as IntermediateReport;
 }
 
 // ---------------------------------------------------------------------------
@@ -212,14 +288,26 @@ export function quantityReuseErrors(body: IntermediateReport, evidenceText?: Rea
 
 /** JSON Schema for the skill's references/intermediate-schema.json (kept in sync by a unit test). */
 export const intermediateJsonSchema = (): unknown =>
-  z.toJSONSchema(IntermediateReportSchema.partial({ competentAuthorityReference: true, duration: true }));
+  z.toJSONSchema(
+    IntermediateReportSchema.partial({
+      competentAuthorityReference: true,
+      duration: true,
+      // required only when their classification criterion was met
+      memberStateImpactTypes: true,
+      memberStateImpactDescription: true,
+      dataLosses: true,
+    }),
+  );
 
 // ---------------------------------------------------------------------------
 // Skeleton (no Rovo)
 // ---------------------------------------------------------------------------
 
-/** 3.1 from the submission record; every other field unknown (3.15 too, as 3.2 and 3.3 are unknown). */
-export function generateIntermediateSkeleton(initial: Submission): IntermediateReport {
+/**
+ * 3.1 from the submission record; threshold fields of criteria not met are not
+ * applicable; every other field unknown (3.15 too, as 3.2 and 3.3 are unknown).
+ */
+export function generateIntermediateSkeleton(initial: Submission, criteria: ReadonlyArray<string>): IntermediateReport {
   const body: IntermediateReport = {
     kind: 'intermediate',
     competentAuthorityReference: unknownField(),
@@ -241,6 +329,6 @@ export function generateIntermediateSkeleton(initial: Submission): IntermediateR
     temporaryActionsDescription: unknownField(),
     missingInformation: [],
   };
-  const withBackend = withIntermediateBackendFields(body, initial);
+  const withBackend = withIntermediateBackendFields(withNotApplicable(body, criteria), initial);
   return { ...withBackend, missingInformation: completeMissingInformation(withBackend) };
 }

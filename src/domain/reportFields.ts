@@ -4,7 +4,15 @@
  * bundle can import them. Schema and validation live in report.ts and
  * intermediateReport.ts.
  */
-export type FieldStatus = 'verified' | 'inferred' | 'unknown';
+import type { MajorCriterionId } from './regulatoryCase';
+
+/**
+ * not-applicable: a threshold field whose classification criterion was not met
+ * (Annex II "Yes, if '…' criterion is met"); set by the backend, empty.
+ */
+export type FieldStatus = 'verified' | 'inferred' | 'unknown' | 'not-applicable';
+/** The statuses counted for the agent, the panel and the approval acknowledgement. */
+export type CountedStatus = Exclude<FieldStatus, 'not-applicable'>;
 
 export interface ReportField<T = string> {
   value: T | null;
@@ -114,9 +122,12 @@ export const requesterOf = (v: Pick<ReportVersion, 'requestedBy' | 'createdBy'>)
   v.requestedBy ?? v.createdBy;
 
 /** Counts for the agent's closing summary, the panel and the approval check (MVP fields only). */
-export function statusCounts(body: ReportBody): Record<FieldStatus, number> {
-  const counts: Record<FieldStatus, number> = { verified: 0, inferred: 0, unknown: 0 };
-  for (const { key } of fieldsFor(body.kind)) counts[fieldOf(body, key).status]++;
+export function statusCounts(body: ReportBody): Record<CountedStatus, number> {
+  const counts: Record<CountedStatus, number> = { verified: 0, inferred: 0, unknown: 0 };
+  for (const { key } of fieldsFor(body.kind)) {
+    const status = fieldOf(body, key).status;
+    if (status !== 'not-applicable') counts[status]++;
+  }
   return counts;
 }
 
@@ -132,6 +143,8 @@ export interface FieldInfo {
    * inferred, and never concluded from the absence of evidence.
    */
   inferenceAllowed?: false;
+  /** Annex II "mandatory if": filled only when this classification criterion was met. */
+  criterion?: MajorCriterionId;
 }
 
 export const isFactOnly = (f: { inferenceAllowed?: false }): boolean => f.inferenceAllowed === false;
@@ -170,6 +183,8 @@ export interface AnnexEntry {
   key?: IntermediateFieldKey;
   /** false: fact-only (see FieldInfo). */
   inferenceAllowed?: false;
+  /** Classification criterion the field depends on (see FieldInfo). */
+  criterion?: MajorCriterionId;
 }
 
 export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
@@ -198,12 +213,13 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
     label: 'Information on whether the numbers for duration and service downtime are actual or estimates',
     type: 'Choice',
   },
-  { annex: '3.18', key: 'memberStateImpactTypes', label: 'Types of impact in the Member States', type: 'Choice (multiple)', inferenceAllowed: false },
+  { annex: '3.18', key: 'memberStateImpactTypes', label: 'Types of impact in the Member States', type: 'Choice (multiple)', inferenceAllowed: false, criterion: 'geographical-spread' },
   {
     annex: '3.19',
     key: 'memberStateImpactDescription',
     label: 'Description of how the major ICT-related incident has an impact in other Member States',
     type: 'Alphanumeric',
+    criterion: 'geographical-spread',
   },
   {
     annex: '3.20',
@@ -211,6 +227,7 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
     label: 'Materiality thresholds for the classification criterion ‘Data losses’',
     type: 'Choice (multiple)',
     inferenceAllowed: false,
+    criterion: 'data-losses',
   },
   { annex: '3.21', label: 'Description of the data losses', type: 'Alphanumeric' },
   { annex: '3.22', key: 'criticalServicesAffected', label: 'Classification criterion ‘Critical services affected’', type: 'Alphanumeric' },
@@ -237,7 +254,17 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
 
 /** The implemented (MVP) intermediate fields, in Annex I order. */
 export const INTERMEDIATE_FIELDS: ReadonlyArray<FieldInfo & { key: IntermediateFieldKey }> = INTERMEDIATE_ANNEX.flatMap((e) =>
-  e.key ? [{ key: e.key, label: e.label, annex: e.annex, ...(e.inferenceAllowed === false ? { inferenceAllowed: false as const } : {}) }] : [],
+  e.key
+    ? [
+        {
+          key: e.key,
+          label: e.label,
+          annex: e.annex,
+          ...(e.inferenceAllowed === false ? { inferenceAllowed: false as const } : {}),
+          ...(e.criterion ? { criterion: e.criterion } : {}),
+        },
+      ]
+    : [],
 );
 
 /** 2.7 Discovery of the major ICT-related incident: Annex II choices, verbatim. */
@@ -363,3 +390,10 @@ export function durationText(ddhhmm: string): string {
   const parts = [d ? `${d} d` : '', h ? `${h} h` : '', min ? `${min} min` : ''].filter(Boolean);
   return `${parts.length ? parts.join(' ') : '0 min'} (${ddhhmm})`;
 }
+
+/** Panel text for a not-applicable field. */
+export const NOT_APPLICABLE_TEXT = 'Not applicable (criterion not met)';
+
+/** Fields of a kind whose classification criterion is not among the case's criteria. */
+export const notApplicableFields = (kind: ReportKind, criteria: ReadonlyArray<string>): FieldInfo[] =>
+  fieldsFor(kind).filter((f) => f.criterion !== undefined && !criteria.includes(f.criterion));

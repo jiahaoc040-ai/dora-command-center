@@ -250,6 +250,7 @@ describe('one hash chain across report kinds', () => {
       submittedBy: 'acc-submitter',
       kind: 'initial',
     }),
+    ['critical-services'],
   );
   const intermediateDraft: ReportVersion = {
     ...initialDraft,

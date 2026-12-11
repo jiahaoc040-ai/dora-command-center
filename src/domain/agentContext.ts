@@ -7,6 +7,7 @@ import { INTERMEDIATE_BACKEND_FIELDS } from './intermediateReport';
 import { MAJOR_CRITERIA, panelState, type RegulatoryCase } from './regulatoryCase';
 import { BACKEND_FIELDS } from './report';
 import { fieldErrorText, type FieldError } from './reportRules';
+import { notApplicableFields } from './reportFields';
 import { caseDeadlines, firstSubmission, nextReport, type ReportStage } from './submission';
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
@@ -129,6 +130,10 @@ export interface CaseContext {
   };
   /** Fields the backend overwrites, per report kind; the agent may leave them out. */
   backendSetFields: { initial: string[]; intermediate: string[] };
+  /** Ids of the criteria the case was classified on. */
+  classificationCriteria: string[];
+  /** Intermediate threshold fields whose criterion was not met: the backend marks them not applicable. */
+  notApplicableFields: Array<{ field: string; criterion: string }>;
   latestReportVersionId: string | null;
   /** First submission of the initial notification to the regulator, or null. */
   initialSubmission: { versionId: string; regulatorReference: string; submittedAt: string } | null;
@@ -199,6 +204,12 @@ export function buildCaseContext(
       warnings: (evidence.warnings ?? []).map((w) => `${w.source}${w.ref ? ` ${w.ref}` : ''}: ${w.message}`),
     },
     backendSetFields: { initial: [...BACKEND_FIELDS], intermediate: [...INTERMEDIATE_BACKEND_FIELDS] },
+    classificationCriteria: [...regulatoryCase.classification.criteria],
+    // Threshold fields of criteria the case was not classified on: leave them out.
+    notApplicableFields: notApplicableFields('intermediate', regulatoryCase.classification.criteria).map((f) => ({
+      field: `${f.annex} ${f.key}`,
+      criterion: f.criterion as string,
+    })),
     latestReportVersionId: regulatoryCase.reportVersionIds?.at(-1) ?? null,
     initialSubmission: initial
       ? { versionId: initial.versionId, regulatorReference: initial.regulatorReference, submittedAt: initial.submittedAt }

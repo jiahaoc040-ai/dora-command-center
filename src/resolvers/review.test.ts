@@ -485,10 +485,17 @@ describe('intermediate report flow', () => {
       evidenceIds: ['submission:v1'],
     });
     expect(v2.body.duration.value).toBeNull();
+    // Classified on critical services only: 3.18, 3.19, 3.20 are not applicable and not acknowledged as unknown.
+    expect([v2.body.memberStateImpactTypes, v2.body.memberStateImpactDescription, v2.body.dataLosses].map((f) => (f as { status?: string }).status)).toEqual([
+      'not-applicable',
+      'not-applicable',
+      'not-applicable',
+    ]);
+    expect((await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 16 })).error).toMatch(/13/);
 
     posted.length = 0;
-    expect((await call<Res>('approveReport', 'acc-drafter', { versionId: 'v2', acknowledgedUnknown: 16 })).error).toMatch(/Four-eyes/);
-    const a2 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 16 });
+    expect((await call<Res>('approveReport', 'acc-drafter', { versionId: 'v2', acknowledgedUnknown: 13 })).error).toMatch(/Four-eyes/);
+    const a2 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 13 });
     expect(a2.ok).toBe(true);
     // One chain per case: the intermediate report links to the approved initial notification.
     expect(a2.value!.prevHash).toBe(v1.hash);
@@ -523,7 +530,7 @@ describe('intermediate report flow', () => {
     await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
     await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R-1', submittedAt: new Date().toISOString() });
     await skeleton();
-    await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 16 });
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 13 });
     // v1 (initial) is already submitted; v2 is the newest approved intermediate report.
     expect(
       (await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R-1', submittedAt: new Date().toISOString() }))

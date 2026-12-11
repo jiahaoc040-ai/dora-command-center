@@ -315,7 +315,8 @@ describe('intermediate report', () => {
   it('save-report-draft accepts kind intermediate and stores it with the backend fields', async () => {
     store.set('case:NBOPS-1', { ...classifiedCase, reportVersionIds: ['v1'], submissions: [initialSubmission] });
     const r = await saveReportDraft(inContext({ reportJson: intermediateExample, kind: 'intermediate' }), fnContext('acc-9'));
-    expect(r).toMatchObject({ ok: true, kind: 'intermediate', versionId: 'v2', counts: { verified: 7, inferred: 2, unknown: 8 } });
+    // Classified on clients/transactions only: 3.18, 3.19, 3.20 not applicable, not counted.
+    expect(r).toMatchObject({ ok: true, kind: 'intermediate', versionId: 'v2', counts: { verified: 7, inferred: 2, unknown: 5 } });
     const stored = store.get('report:NBOPS-1:v2') as { kind: string; body: Record<string, { value: unknown; evidenceIds: string[] }> };
     expect(stored.kind).toBe('intermediate');
     // 3.1 from the submission record, not the example's value

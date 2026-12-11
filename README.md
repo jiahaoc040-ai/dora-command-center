@@ -231,6 +231,35 @@ regulatory case record" (2.1, 2.2, 2.3, 2.5), "Source: submission v{n}" (3.1), "
 recovery − occurrence" (3.15). Durations (3.15, 3.16) are shown as "1 h 38 min (00:01:38)"; the
 JSON keeps `DD:HH:MM`.
 
+Criterion-dependent fields. Annex II of ITS 2025/302 makes some intermediate fields mandatory only
+when a classification criterion (or one of its thresholds) was met ("Yes, if '…' criterion is met"
+in the "Mandatory for intermediate report" column):
+
+| Field | Annex II condition (intermediate report) | Criterion in this app | In the MVP |
+| --- | --- | --- | --- |
+| 3.8 Impact on relevant clients or financial counterparts | Yes, if 'Relevance of clients and financial counterparts' threshold is met | `clients-transactions` | no |
+| 3.13 Reputational impact | Yes, if 'Reputational impact' criterion met | none (see below) | no |
+| 3.14 Contextual information about the reputational impact | Yes, if 'Reputational impact' criterion met | none (see below) | no |
+| 3.17 Actual figures or estimates for duration and downtime | Yes, if 'Duration and service downtime' criterion met | `duration-downtime` | no |
+| 3.18 Types of impact in the Member States | Yes, if 'Geographical spread' threshold is met | `geographical-spread` | yes |
+| 3.19 Description of the impact in other Member States | Yes, if 'Geographical spread' threshold is met | `geographical-spread` | yes |
+| 3.20 Materiality thresholds for the classification criterion 'Data losses' | Yes, if 'Data losses' criterion is met | `data-losses` | yes |
+| 3.21 Description of the data losses | Yes, if 'Data losses' criterion is met | `data-losses` | no |
+
+3.22 'Critical services affected' is mandatory ("Yes") in every intermediate report. 3.9-3.11 depend
+on a fact ("if any transaction has been affected"), 3.16 on a service downtime and 3.34 on 3.33,
+not on a criterion. The condition is written in the official text, so this is not an
+assumption of the app. For the MVP fields, when the case's `classification.criteria` do not include
+the criterion, the backend sets the field to status `not-applicable` (value null, no evidence): the
+agent may leave it out, a value is rejected with SCHEMA_INVALID ("3.20 applies only when the 'Data
+losses' criterion was met; this case was classified on: …. Leave 3.20 empty (not applicable)."),
+and the panel shows "Not applicable (criterion not met)". Not-applicable fields are not counted as
+unknown, so they are not part of the approval acknowledgement, and missingInformation entries about
+them are dropped. When the criterion was met, the field is required like any other. The app's
+criteria list (`MAJOR_CRITERIA`) has no 'Reputational impact' criterion, which ITS 2025/302 lists in
+2.5; 3.13 and 3.14 are outside the MVP. The initial notification's 2.6 has the same kind of
+condition ("Yes, if 'Geographical spread' threshold is met"); it is not enforced yet.
+
 Quantity reuse check (second line of defence, `quantityReuseErrors` in
 `src/domain/intermediateReport.ts`): when two quantity fields that count different things (3.4 / 3.5
 clients, 3.9 / 3.10 transactions, 3.11 amount) have the same value and cite the same evidence, and
@@ -242,7 +271,8 @@ transactions; the evidence only states transactions".
 
 - `get-case-context` (GET): case summary, the three deadlines (from the recorded submissions),
   the evidence registry, `initialSubmission` (`{ versionId, regulatorReference, submittedAt }` or
-  null), `nextReport` (`initial`, `intermediate` or `final`) and the backend-set fields per kind,
+  null), `nextReport` (`initial`, `intermediate` or `final`), the backend-set fields per kind,
+  `classificationCriteria` (ids) and `notApplicableFields` (`[{ field: '3.20 dataLosses', criterion: 'data-losses' }]`),
   read from KVS only. Returns `{ ok: false, errorCode, message }` when there is no case, it is not
   classified, or no evidence is collected.
 - `save-report-draft` (CREATE, `reportJson`, optional `kind`: `initial` / `intermediate`, must

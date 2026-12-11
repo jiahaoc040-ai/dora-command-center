@@ -59,6 +59,17 @@ describe('buildCaseContext', () => {
     warnings: [{ source: 'confluence-page', message: 'Search failed: 403' }],
   };
 
+  it('returns the classification criteria and the not-applicable threshold fields', () => {
+    expect(buildCaseContext('NBOPS-1', classified, evidence)).toMatchObject({
+      classificationCriteria: ['critical-services'],
+      notApplicableFields: [
+        { field: '3.18 memberStateImpactTypes', criterion: 'geographical-spread' },
+        { field: '3.19 memberStateImpactDescription', criterion: 'geographical-spread' },
+        { field: '3.20 dataLosses', criterion: 'data-losses' },
+      ],
+    });
+  });
+
   it('returns structured errors when the case is not ready', () => {
     expect(buildCaseContext('NBOPS-1', null, evidence)).toMatchObject({ ok: false, errorCode: 'CASE_NOT_OPEN' });
     expect(buildCaseContext('NBOPS-1', open, evidence)).toMatchObject({ ok: false, errorCode: 'CASE_NOT_CLASSIFIED' });

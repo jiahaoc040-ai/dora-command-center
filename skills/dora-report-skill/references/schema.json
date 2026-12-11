@@ -26,7 +26,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -60,7 +61,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -94,7 +96,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -128,7 +131,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -169,7 +173,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -461,7 +466,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -512,7 +518,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -549,7 +556,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -583,7 +591,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
@@ -617,7 +626,8 @@
           "enum": [
             "verified",
             "inferred",
-            "unknown"
+            "unknown",
+            "not-applicable"
           ]
         },
         "note": {
