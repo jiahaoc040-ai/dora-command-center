@@ -1918,10 +1918,12 @@ const App = () => {
   if (fatal) return <ErrorBox title="Resolver call failed" error={fatal} />;
   if (!data) {
     return (
-      <Stack space="space.100">
-        <Spinner label="Loading DORA case" />
-        <Text>Loading DORA case…</Text>
-      </Stack>
+      <Box xcss={xcss({ padding: 'space.200' })}>
+        <Inline space="space.100" alignBlock="center">
+          <Spinner size="medium" label="Loading DORA case" />
+          <Text>Loading DORA case…</Text>
+        </Inline>
+      </Box>
     );
   }
 
