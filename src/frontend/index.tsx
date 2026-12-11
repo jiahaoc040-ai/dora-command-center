@@ -1,11 +1,13 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import ForgeReconciler, {
+  Box,
   Button,
   Checkbox,
   Code,
   DatePicker,
   ErrorMessage,
   Heading,
+  Icon,
   Inline,
   Label,
   Link,
@@ -23,6 +25,7 @@ import ForgeReconciler, {
   Textfield,
   TimePicker,
   Tooltip,
+  xcss,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import {
@@ -569,36 +572,62 @@ const shorten = (s: string, max = TITLE_DISPLAY_CHARS) => {
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : s;
 };
 
+const firstSentence = (text: string): string => {
+  const m = text.match(/^[^.!?\n]+[.!?]?/);
+  return (m?.[0] ?? text).trim();
+};
+
+const evidenceHeading = (e: Evidence): string => {
+  if (e.source !== 'jira-comment' || !e.excerpt) return e.title;
+  const sentence = firstSentence(e.excerpt);
+  if (!sentence) return e.title;
+  return `${e.title} — ${sentence}`;
+};
+
 const STATUS_APPEARANCE = (status: string): 'success' | 'inprogress' | 'default' =>
   /done|closed|resolved|complete/i.test(status) ? 'success' : /progress|review|waiting/i.test(status) ? 'inprogress' : 'default';
 
+const evidenceTypeBox = xcss({ minWidth: 'size.1000' });
+const evidenceHashBox = xcss({ minWidth: 'size.600' });
+
 /**
- * One evidence item: id, source, title link, status (linked issues) and hash
- * on one line; the excerpt is collapsed behind a toggle.
+ * One evidence item: type and short hash keep a fixed width and do not wrap.
+ * The E-id / title row toggles the excerpt; the source URL is a separate link.
  */
 const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
   const [open, setOpen] = useState(false);
-  const shown = shorten(e.title);
-  const title = e.url ? (
-    <Link href={e.url} openNewTab>
-      {shown}
-    </Link>
-  ) : (
-    <Text>{shown}</Text>
+  const heading = evidenceHeading(e);
+  const shown = shorten(heading, e.source === 'jira-comment' ? 60 : TITLE_DISPLAY_CHARS);
+  const canToggle = Boolean(e.excerpt);
+  const toggle = (
+    <Button
+      appearance="subtle"
+      spacing="compact"
+      onClick={() => {
+        if (canToggle) setOpen((v) => !v);
+      }}
+    >
+      {e.id} {shown}
+    </Button>
   );
   return (
     <Stack space="space.050">
-      <Inline space="space.100" alignBlock="center">
-        <Strong>{e.id}</Strong>
-        <Lozenge appearance={SOURCE_LABEL[e.source].appearance}>{SOURCE_LABEL[e.source].text}</Lozenge>
-        {shown !== e.title ? <Tooltip content={e.title}>{title}</Tooltip> : title}
-        {e.status ? <Lozenge appearance={STATUS_APPEARANCE(e.status)}>{e.status}</Lozenge> : null}
-        <Code>{e.contentHash.slice(0, 8)}</Code>
-        {e.excerpt ? (
-          <Button appearance="subtle" spacing="compact" onClick={() => setOpen(!open)}>
-            {open ? 'Hide excerpt' : 'Show excerpt'}
-          </Button>
+      <Inline space="space.100" alignBlock="center" shouldWrap={false}>
+        {shown !== heading ? <Tooltip content={heading}>{toggle}</Tooltip> : toggle}
+        <Box xcss={evidenceTypeBox}>
+          <Lozenge appearance={SOURCE_LABEL[e.source].appearance}>{SOURCE_LABEL[e.source].text}</Lozenge>
+        </Box>
+        {e.url ? (
+          <Tooltip content="Open source">
+            <Link href={e.url} openNewTab>
+              <Icon glyph="shortcut" label="Open source" size="small" />
+            </Link>
+          </Tooltip>
         ) : null}
+        {e.status ? <Lozenge appearance={STATUS_APPEARANCE(e.status)}>{e.status}</Lozenge> : null}
+        <Box xcss={evidenceHashBox}>
+          <Code>{e.contentHash.slice(0, 8)}</Code>
+        </Box>
       </Inline>
       {open && e.excerpt ? <Text>{e.excerpt}</Text> : null}
     </Stack>
