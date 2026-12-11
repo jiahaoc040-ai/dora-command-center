@@ -958,7 +958,15 @@ const NotAssessedField = ({
   </Stack>
 );
 
-const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evidence[] }) => {
+const ReportBody = ({
+  report,
+  evidence,
+  versionStatus,
+}: {
+  report: ReportVersion;
+  evidence: Evidence[];
+  versionStatus: string;
+}) => {
   const fmt = useFmt();
   const { versionKinds } = useContext(Display);
   const [showOutOfScope, setShowOutOfScope] = useState(false);
@@ -972,12 +980,22 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
   return (
   <Stack space="space.150">
     {unknownAnnexes.length > 0 ? (
-      <SectionMessage
-        appearance="warning"
-        title={`${unknownAnnexes.length} field${unknownAnnexes.length === 1 ? '' : 's'} need input before approval`}
-      >
-        <Text>Fields: {unknownAnnexes.join(', ')}</Text>
-      </SectionMessage>
+      versionStatus === 'draft' || versionStatus === 'changes-requested' ? (
+        <SectionMessage
+          appearance="warning"
+          title={`${unknownAnnexes.length} field${unknownAnnexes.length === 1 ? '' : 's'} need input before approval`}
+        >
+          <Text>Fields: {unknownAnnexes.join(', ')}</Text>
+        </SectionMessage>
+      ) : (
+        <SectionMessage appearance="information">
+          <Text>
+            {versionStatus === 'approved' ? 'Approved' : 'Submitted'} with {unknownAnnexes.length} field
+            {unknownAnnexes.length === 1 ? '' : 's'} still unknown: {unknownAnnexes.join(', ')}. Complete them in
+            the next report.
+          </Text>
+        </SectionMessage>
+      )
     ) : null}
     {inScope.map((entry) => {
       const { key, label, annex } = entry;
@@ -1563,7 +1581,7 @@ const ReportSection = ({
               </Inline>
             </SectionMessage>
           ) : null}
-          <ReportBody report={report} evidence={evidence} />
+          <ReportBody report={report} evidence={evidence} versionStatus={reportStatus ?? report.status} />
           {report.status === 'approved' ? (
             <Certificate
               report={report}
