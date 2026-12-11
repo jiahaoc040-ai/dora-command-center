@@ -3,7 +3,7 @@
  * missingInformation), used by report.ts and intermediateReport.ts.
  */
 import { z } from 'zod';
-import { fieldOf, fieldsFor, type ReportBody, type ReportField } from './reportFields';
+import { fieldOf, fieldsFor, type ReportBody, type ReportField, type ReportKind } from './reportFields';
 
 export const fieldSchema = <T extends z.ZodTypeAny>(value: T) =>
   z.object({
@@ -20,16 +20,43 @@ export const unknownField = <T>(note?: string): ReportField<T> => ({
   ...(note ? { note } : {}),
 });
 
-export type ValidationResult<B extends ReportBody = ReportBody> =
-  | { ok: true; body: B }
-  | { ok: false; errorCode: 'SCHEMA_INVALID'; errors: string[] };
-
-export function invalid(errors: string[]): { ok: false; errorCode: 'SCHEMA_INVALID'; errors: string[] } {
-  return { ok: false, errorCode: 'SCHEMA_INVALID', errors };
+/**
+ * One validation error, written for the agent to act on: which field (Annex I
+ * number and JSON path, e.g. "2.9 bcpActivated"), what is wrong, how to fix it.
+ */
+export interface FieldError {
+  field: string;
+  problem: string;
+  fix: string;
 }
 
-export const zodErrors = (error: z.ZodError): string[] =>
-  error.issues.map((i) => `${i.path.length ? i.path.join('.') : '(root)'}: ${i.message}`);
+export type ValidationResult<B extends ReportBody = ReportBody> =
+  | { ok: true; body: B }
+  | { ok: false; errorCode: 'SCHEMA_INVALID'; fieldErrors: FieldError[] };
+
+export function invalid(fieldErrors: FieldError[]): { ok: false; errorCode: 'SCHEMA_INVALID'; fieldErrors: FieldError[] } {
+  return { ok: false, errorCode: 'SCHEMA_INVALID', fieldErrors };
+}
+
+/** "2.9 bcpActivated", "2.6 geographicalSpread.value.0"; paths outside the Annex stay as they are. */
+export function fieldName(kind: ReportKind, path: string): string {
+  const annex = fieldsFor(kind).find((f) => f.key === path.split('.')[0])?.annex;
+  return annex ? `${annex} ${path}` : path;
+}
+
+const UNKNOWN_FIX = 'use status "unknown" with value null and evidenceIds []';
+const MISSING_FIX = `Add the field as { "value", "evidenceIds", "status" }; if the evidence does not support a value, ${UNKNOWN_FIX}.`;
+
+export const zodErrors = (error: z.ZodError, kind: ReportKind): FieldError[] =>
+  error.issues.map((i) => {
+    const path = i.path.length ? i.path.join('.') : '(root)';
+    const missing = i.code === 'invalid_type' && i.message.endsWith('received undefined');
+    return {
+      field: fieldName(kind, path),
+      problem: missing ? 'is missing' : i.message,
+      fix: missing ? MISSING_FIX : 'Use the value type and choices the dora-report-skill gives for this field.',
+    };
+  });
 
 function hasValue(v: unknown): boolean {
   if (v === null || v === undefined) return false;
@@ -48,26 +75,38 @@ export function fieldRuleErrors(
   body: ReportBody,
   backendKeys: ReadonlyArray<string>,
   evidenceIds: ReadonlySet<string>,
-): string[] {
-  const errors: string[] = [];
+): FieldError[] {
+  const errors: FieldError[] = [];
   const known = [...evidenceIds].join(', ') || 'none';
-  for (const { key } of fieldsFor(body.kind)) {
+  for (const { key, annex } of fieldsFor(body.kind)) {
     if (backendKeys.includes(key)) continue;
     const f = fieldOf(body, key);
+    const err = (path: string, problem: string, fix: string) => errors.push({ field: `${annex} ${path}`, problem, fix });
     for (const id of f.evidenceIds) {
-      if (!evidenceIds.has(id)) errors.push(`${key}.evidenceIds: "${id}" is not in the evidence registry (valid: ${known})`);
+      if (!evidenceIds.has(id)) {
+        err(`${key}.evidenceIds`, `"${id}" is not in the evidence registry`, `Cite only evidence ids from get-case-context: ${known}.`);
+      }
     }
     if (f.status === 'unknown') {
-      if (f.value !== null) errors.push(`${key}: status "unknown" requires value null`);
-      if (f.evidenceIds.length > 0) errors.push(`${key}: status "unknown" requires an empty evidenceIds list`);
+      if (f.value !== null) {
+        err(key, 'status "unknown" requires value null', 'Set value to null, or cite evidence and use status "verified" or "inferred".');
+      }
+      if (f.evidenceIds.length > 0) err(key, 'status "unknown" requires an empty evidenceIds list', 'Set evidenceIds to [].');
     } else {
-      if (f.evidenceIds.length === 0) errors.push(`${key}: status "${f.status}" must cite at least one evidence id`);
-      if (!hasValue(f.value)) errors.push(`${key}: status "${f.status}" requires a non-empty value; use status "unknown" instead`);
-      if (f.status === 'inferred' && !f.note?.trim()) errors.push(`${key}: status "inferred" requires a note explaining the inference`);
+      if (f.evidenceIds.length === 0) {
+        err(key, `status "${f.status}" must cite at least one evidence id`, `Cite the evidence id that supports the value, or ${UNKNOWN_FIX}.`);
+      }
+      if (!hasValue(f.value)) err(key, `status "${f.status}" requires a non-empty value`, `${UNKNOWN_FIX[0].toUpperCase()}${UNKNOWN_FIX.slice(1)}.`);
+      if (f.status === 'inferred' && !f.note?.trim()) {
+        err(key, 'cannot be inferred without a note', `Add a one-sentence note explaining the inference, or ${UNKNOWN_FIX}.`);
+      }
     }
   }
   return errors;
 }
+
+/** One line per error, for logs and the panel: "2.9 bcpActivated: problem". */
+export const fieldErrorText = (e: FieldError): string => `${e.field}: ${e.problem}`;
 
 /** Agent entries first (trimmed, de-duplicated), then one entry per unknown field not already mentioned. */
 export function completeMissingInformation(body: ReportBody): string[] {

@@ -700,7 +700,6 @@
   },
   "required": [
     "kind",
-    "competentAuthorityReference",
     "occurredAt",
     "recoveredAt",
     "clientsAffected",
@@ -708,7 +707,6 @@
     "transactionsAffected",
     "transactionsAffectedPercent",
     "transactionsValue",
-    "duration",
     "serviceDowntime",
     "memberStateImpactTypes",
     "memberStateImpactDescription",

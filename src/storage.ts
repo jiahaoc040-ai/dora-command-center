@@ -1,6 +1,7 @@
 /**
  * KVS access shared by the panel resolvers and the Rovo actions.
- * Keys: case:{issueKey}, evidence:{issueKey}, report:{issueKey}:{versionId}.
+ * Keys: case:{issueKey}, evidence:{issueKey}, report:{issueKey}:{versionId},
+ * lastsave:{issueKey}:{accountId} (save-report-draft duplicate check).
  */
 import { randomUUID } from 'node:crypto';
 import { kvs } from '@forge/kvs';
@@ -17,6 +18,7 @@ import {
   type ReportVersion,
 } from './domain/report';
 import type { Section } from './shared/types';
+import type { LastSave } from './domain/agentContext';
 
 export async function getRegulatoryCase(issueKey: string): Promise<Section<RegulatoryCase | null>> {
   const stored = await kvs.get<unknown>(caseKey(issueKey));
@@ -159,3 +161,15 @@ export async function previousApproved(
   return null;
 }
 
+
+const lastSaveKey = (issueKey: string, accountId: string) => `lastsave:${issueKey}:${accountId}`;
+
+/** The user's last save-report-draft call on the issue (content hash and time). */
+export async function getLastSave(issueKey: string, accountId: string): Promise<LastSave | null> {
+  return (await kvs.get<LastSave>(lastSaveKey(issueKey, accountId))) ?? null;
+}
+
+/** Records a call; the TTL only cleans up, the check compares `at` (expired values may still be read). */
+export async function setLastSave(issueKey: string, accountId: string, last: LastSave): Promise<void> {
+  await kvs.set(lastSaveKey(issueKey, accountId), last, { ttl: { value: 1, unit: 'HOURS' } });
+}

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { fieldErrorText } from './reportRules';
 import {
   computeDuration,
   formatDdHhMm,
@@ -78,10 +79,10 @@ function agentDraft(): Record<string, unknown> {
 
 const errorsOf = (r: ReturnType<typeof validateReportDraft>) => {
   if (r.ok) throw new Error('expected SCHEMA_INVALID');
-  return r.errors;
+  return r.fieldErrors.map(fieldErrorText);
 };
 const bodyOf = (r: ReturnType<typeof validateReportDraft>) => {
-  if (!r.ok) throw new Error(r.errors.join('\n'));
+  if (!r.ok) throw new Error(r.fieldErrors.map(fieldErrorText).join('\n'));
   return r.body as IntermediateReport;
 };
 
@@ -135,16 +136,16 @@ describe('intermediate schema', () => {
     d.dataLosses = { value: null, evidenceIds: ['E9'], status: 'unknown' };
     d.incidentTypes = { value: ['System failure'], evidenceIds: ['E3'], status: 'inferred' };
     const errors = errorsOf(validateReportDraft(d, ctx()));
-    expect(errors).toContain('transactionsValue: status "verified" must cite at least one evidence id');
-    expect(errors).toContain('dataLosses.evidenceIds: "E9" is not in the evidence registry (valid: E1, E2, E3, E4)');
-    expect(errors).toContain('dataLosses: status "unknown" requires an empty evidenceIds list');
-    expect(errors).toContain('incidentTypes: status "inferred" requires a note explaining the inference');
+    expect(errors).toContain('3.11 transactionsValue: status "verified" must cite at least one evidence id');
+    expect(errors).toContain('3.20 dataLosses.evidenceIds: "E9" is not in the evidence registry');
+    expect(errors).toContain('3.20 dataLosses: status "unknown" requires an empty evidenceIds list');
+    expect(errors).toContain('3.23 incidentTypes: cannot be inferred without a note');
   });
 
   it('recovery before occurrence is refused', () => {
     const d = agentDraft();
     d.recoveredAt = { value: '2026-12-10T09:00:00Z', evidenceIds: ['E2'], status: 'verified' };
-    expect(errorsOf(validateReportDraft(d, ctx()))).toContain('recoveredAt: 3.3 (recovery) is before 3.2 (occurrence)');
+    expect(errorsOf(validateReportDraft(d, ctx()))).toContain('3.3 recoveredAt: 3.3 (recovery) is before 3.2 (occurrence)');
   });
 
   it('every unknown field is listed in missingInformation with its Annex I number', () => {
@@ -200,7 +201,7 @@ describe('backend fields override the model output', () => {
 
 describe('kind routing and preconditions', () => {
   it('needs the initial notification to be submitted first', () => {
-    expect(errorsOf(validateReportDraft(agentDraft(), ctx(null)))).toEqual([INITIAL_NOT_SUBMITTED_MESSAGE]);
+    expect(errorsOf(validateReportDraft(agentDraft(), ctx(null)))).toEqual([`kind: ${INITIAL_NOT_SUBMITTED_MESSAGE}`]);
   });
 
   it('the kind input and the report kind must agree; the input kind decides when the report has none', () => {

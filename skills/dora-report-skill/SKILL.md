@@ -21,8 +21,17 @@ Commission Implementing Regulation (EU) 2025/302.
      `references/example-intermediate-report.json` is a valid draft.
 4. Call `save-report-draft` with `reportJson` set to that JSON as a string and `kind` set to
    `nextReport`.
-5. If the result is `SCHEMA_INVALID`, fix every entry in `errors` and call it again, at most 2 more times.
-   `INITIAL_NOT_SUBMITTED` means the initial notification has not been marked as submitted: tell the user.
+5. Read the result:
+   - Success is `{ "ok": true, "versionId": "vN", ... }`. Only say a draft was saved if
+     save-report-draft returned ok:true with a versionId; quote that versionId. Otherwise say it was
+     NOT saved and why.
+   - Failure is `{ "ok": false, "errorCode", "message", "fieldErrors": [{ "field", "problem", "fix" }] }`.
+     If save-report-draft fails, fix the reported fields and retry at most once. If it fails again,
+     stop and report the errors to the user. `fieldErrors` names each field with its Annex I number
+     (e.g. `2.9 bcpActivated`) and says how to fix it.
+   - `INITIAL_NOT_SUBMITTED`: the initial notification has not been marked as submitted; tell the user.
+   - `DUPLICATE_SAVE`: the same JSON was sent again within 60 seconds. Do not send it again; tell
+     the user the result of the previous call.
 
 ## Initial notification fields
 
@@ -48,8 +57,8 @@ Every field is an object `{ "value", "evidenceIds", "status", "note"? }`.
   `{ "value": "other", "otherSpecification": "Reported by a journalist", "evidenceIds": ["E4"], "status": "verified" }`.
   Send `otherSpecification` only with `other`.
 
-The backend overwrites the four backend fields from the case record. You may omit them or copy
-them from `get-case-context`; do not compute dates yourself.
+The four backend fields (2.1, 2.2, 2.3, 2.5) are optional: omit them. The backend fills them in
+from the case record, and overwrites them if you send them; do not compute dates yourself.
 
 ## Intermediate report fields
 
@@ -80,6 +89,7 @@ panel as "Not assessed (outside MVP scope)".
   `get-case-context`); the backend sets it, verified, citing the submission record.
 - 3.15 is computed by the backend as 3.3 minus 3.2, only when both are `verified`; otherwise it is
   unknown. Do not compute it yourself.
+- 3.1 and 3.15 are optional: omit them (the backend fills them in, and overwrites them if sent).
 - Times: write UTC with a `Z`. If the evidence gives only a clock time, take the date from the
   evidence item's own timestamp (for example the comment title) and say so in `note` with status
   `inferred`.

@@ -640,11 +640,7 @@
   },
   "required": [
     "kind",
-    "incidentReferenceCode",
-    "detectedAt",
-    "classifiedMajorAt",
     "description",
-    "classificationCriteria",
     "geographicalSpread",
     "discovery",
     "originatesFromThirdParty",

@@ -12,7 +12,16 @@ import { z } from 'zod';
 import type { RegulatoryCase } from './regulatoryCase';
 import type { Submission } from './submission';
 import { validateIntermediateDraft } from './intermediateReport';
-import { completeMissingInformation, fieldRuleErrors, fieldSchema, invalid, unknownField, zodErrors, type ValidationResult } from './reportRules';
+import {
+  completeMissingInformation,
+  fieldRuleErrors,
+  fieldSchema,
+  invalid,
+  unknownField,
+  zodErrors,
+  type FieldError,
+  type ValidationResult,
+} from './reportRules';
 
 export {
   REPORT_FIELDS,
@@ -31,7 +40,7 @@ export {
   type ReportFieldKey,
   type ReportVersion,
 } from './reportFields';
-export { completeMissingInformation, type ValidationResult } from './reportRules';
+export { completeMissingInformation, fieldErrorText, type FieldError, type ValidationResult } from './reportRules';
 import { DISCOVERY_CHOICES, type DraftedBy, type InitialNotification, type ReportBody, type ReportFieldKey, type ReportKind, type ReportVersion } from './reportFields';
 import { ISO_3166_ALPHA2 } from './iso3166';
 
@@ -74,20 +83,25 @@ export const InitialNotificationSchema = z.object({
 });
 
 /**
- * What the agent may send: the backend-set fields can be omitted (they are
- * overwritten anyway), so a draft is not rejected only for leaving them out.
+ * What the agent may send: the backend-set fields (2.1, 2.2, 2.3, 2.5) are
+ * optional and may hold anything; the backend fills them in or overwrites them.
  */
 const AgentDraftSchema = InitialNotificationSchema.extend({
-  incidentReferenceCode: stringField.optional(),
-  detectedAt: stringField.optional(),
-  classifiedMajorAt: stringField.optional(),
-  classificationCriteria: stringListField.optional(),
+  incidentReferenceCode: z.unknown().optional(),
+  detectedAt: z.unknown().optional(),
+  classifiedMajorAt: z.unknown().optional(),
+  classificationCriteria: z.unknown().optional(),
   missingInformation: z.array(z.string()).default([]),
 });
 
-/** JSON Schema of the initial notification for the skill's references/schema.json (kept in sync by a unit test). */
+/**
+ * JSON Schema of the initial notification for the skill's references/schema.json
+ * (kept in sync by a unit test); the backend fields are optional, as the agent may omit them.
+ */
 export function reportJsonSchema(): unknown {
-  return z.toJSONSchema(InitialNotificationSchema);
+  return z.toJSONSchema(
+    InitialNotificationSchema.partial({ incidentReferenceCode: true, detectedAt: true, classifiedMajorAt: true, classificationCriteria: true }),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -118,13 +132,19 @@ export function backendFields(c: RegulatoryCase): Pick<InitialNotification, (typ
 }
 
 const REPORT_KINDS: ReadonlyArray<string> = ['initial', 'intermediate'];
+const KIND_FIX = 'Set kind and the "kind" in reportJson both to nextReport from get-case-context.';
 
 /** 2.7: "other" needs otherSpecification; any other choice must not have one. */
-function discoveryErrors(f: InitialNotification['discovery']): string[] {
+function discoveryErrors(f: InitialNotification['discovery']): FieldError[] {
+  const field = '2.7 discovery.otherSpecification';
   if (f.value === 'other') {
-    return f.otherSpecification?.trim() ? [] : ['discovery: value "other" requires otherSpecification describing how the incident was discovered'];
+    return f.otherSpecification?.trim()
+      ? []
+      : [{ field, problem: 'value "other" requires otherSpecification', fix: 'Add otherSpecification: one sentence on how the incident was discovered.' }];
   }
-  return f.otherSpecification !== undefined ? ['discovery: otherSpecification is only allowed with value "other"'] : [];
+  return f.otherSpecification !== undefined
+    ? [{ field, problem: 'otherSpecification is only allowed with value "other"', fix: 'Remove otherSpecification, or set value to "other".' }]
+    : [];
 }
 
 /**
@@ -148,15 +168,23 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
     try {
       parsedJson = JSON.parse(input);
     } catch (e) {
-      return invalid([`reportJson is not valid JSON: ${e instanceof Error ? e.message : String(e)}`]);
+      return invalid([
+        {
+          field: 'reportJson',
+          problem: `is not valid JSON: ${e instanceof Error ? e.message : String(e)}`,
+          fix: 'Send the complete report as one valid JSON string.',
+        },
+      ]);
     }
   }
   const bodyKind = (parsedJson as { kind?: unknown } | null)?.kind;
   if (kind !== undefined && !REPORT_KINDS.includes(kind as string)) {
-    return invalid([`kind: must be "initial" or "intermediate", not ${JSON.stringify(kind)}`]);
+    return invalid([{ field: 'kind', problem: `must be "initial" or "intermediate", not ${JSON.stringify(kind)}`, fix: KIND_FIX }]);
   }
   if (kind !== undefined && bodyKind !== undefined && bodyKind !== kind) {
-    return invalid([`kind: the input kind "${String(kind)}" does not match the report's kind ${JSON.stringify(bodyKind)}`]);
+    return invalid([
+      { field: 'kind', problem: `the input kind "${String(kind)}" does not match the report's kind ${JSON.stringify(bodyKind)}`, fix: KIND_FIX },
+    ]);
   }
   const resolved = (kind ?? bodyKind ?? 'initial') as ReportKind;
   if (resolved === 'intermediate') {
@@ -168,7 +196,7 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
   }
 
   const parsed = AgentDraftSchema.safeParse(parsedJson);
-  if (!parsed.success) return invalid(zodErrors(parsed.error));
+  if (!parsed.success) return invalid(zodErrors(parsed.error, 'initial'));
 
   const body: InitialNotification = { ...parsed.data, ...backendFields(ctx.regulatoryCase) } as InitialNotification;
   const errors = [...fieldRuleErrors(body, BACKEND_FIELDS, ctx.evidenceIds), ...discoveryErrors(body.discovery)];

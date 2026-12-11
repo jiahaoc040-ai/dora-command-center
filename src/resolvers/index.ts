@@ -34,7 +34,7 @@ import {
   type LinkedIssueFetch,
 } from '../domain/evidence';
 import { buildRelevantPagesCql, extractKeywords } from '../domain/keywords';
-import { generateSkeleton, validateReportDraft } from '../domain/report';
+import { fieldErrorText, generateSkeleton, validateReportDraft } from '../domain/report';
 import { generateIntermediateSkeleton } from '../domain/intermediateReport';
 import {
   getEvidence,
@@ -424,7 +424,7 @@ resolver.define('generateSkeleton', async ({ context }): Promise<ReportResult> =
       evidenceIds: new Set(ev.value.items.map((e) => e.id)),
       initialSubmission,
     });
-    if (!validated.ok) return { ok: false, error: `Skeleton failed validation: ${validated.errors.join('; ')}` };
+    if (!validated.ok) return { ok: false, error: `Skeleton failed validation: ${validated.fieldErrors.map(fieldErrorText).join('; ')}` };
     const version = await saveReportVersion(issueKey, validated.body, 'skeleton-generator', {
       createdBy: accountId,
     });

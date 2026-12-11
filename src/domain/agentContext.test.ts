@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCaseContext, contextAccountId, resolveIssueKey } from './agentContext';
+import { buildCaseContext, contextAccountId, isDuplicateSave, resolveIssueKey, saveError } from './agentContext';
 import type { EvidenceRecord } from './evidence';
 import { classifyAsMajor, openCase } from './regulatoryCase';
 
@@ -128,5 +128,31 @@ describe('contextAccountId', () => {
     expect(contextAccountId({ principal: { accountId: '  ' } })).toBeNull();
     expect(contextAccountId({ principal: {} })).toBeNull();
     expect(contextAccountId(undefined)).toBeNull();
+  });
+});
+
+describe('save-report-draft results', () => {
+  it('saveError: outcome first, every field error listed, then the instruction', () => {
+    const e = saveError('SCHEMA_INVALID', '', [
+      { field: '2.9 bcpActivated', problem: 'cannot be inferred without a note', fix: 'Add a note.' },
+      { field: '2.6 geographicalSpread.value.0', problem: 'must be an ISO 3166-1 alpha-2 country code', fix: 'Use "DE".' },
+    ]);
+    expect(e.message).toBe(
+      'Draft NOT saved. Fix: 2.9 bcpActivated: cannot be inferred without a note; 2.6 geographicalSpread.value.0: must be an ISO 3166-1 alpha-2 country code. Do not claim the draft was saved.',
+    );
+    expect(saveError('CASE_NOT_OPEN', 'No case.')).toEqual({
+      ok: false,
+      errorCode: 'CASE_NOT_OPEN',
+      message: 'Draft NOT saved. No case. Do not claim the draft was saved.',
+      fieldErrors: [],
+    });
+  });
+
+  it('isDuplicateSave: same hash within 60 s of the last call', () => {
+    const last = { hash: 'h1', at: '2026-12-12T09:00:00.000Z' };
+    expect(isDuplicateSave(last, 'h1', new Date('2026-12-12T09:00:59.999Z'))).toBe(true);
+    expect(isDuplicateSave(last, 'h1', new Date('2026-12-12T09:01:00.000Z'))).toBe(false);
+    expect(isDuplicateSave(last, 'h2', new Date('2026-12-12T09:00:10.000Z'))).toBe(false);
+    expect(isDuplicateSave(null, 'h1', new Date('2026-12-12T09:00:10.000Z'))).toBe(false);
   });
 });

@@ -50,7 +50,7 @@ modules:
       actionVerb: CREATE
       description: >-
         Validates a DORA initial or intermediate report draft (JSON) against the schema and the collected
-        evidence and saves it as a new draft version. Returns the version id, or SCHEMA_INVALID with errors.
+        evidence and saves it as a new draft version. Returns ok:true with versionId, or ok:false with fieldErrors (draft NOT saved).
       inputs:
         issueKey:
           title: Jira issue key

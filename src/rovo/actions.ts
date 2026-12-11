@@ -5,7 +5,9 @@
  *   save-report-draft  (CREATE) validate + store an initial notification or intermediate report draft
  *
  * Every handler returns a structured result and never throws:
- * { ok: true, ... } or { ok: false, errorCode, message, errors? }.
+ * { ok: true, ... } or { ok: false, errorCode, message }. save-report-draft
+ * returns { ok: true, versionId, ... } or { ok: false, errorCode, message,
+ * fieldErrors: [{ field, problem, fix }] }, the message starting "Draft NOT saved.".
  *
  * Issue selection: the issue in payload.context (the issue the user has Rovo
  * open on) wins. An LLM-supplied issueKey is only used when there is no issue
@@ -13,13 +15,22 @@
  * action inputs come from the model and must not be trusted for authorization.
  */
 import api, { authorize, route } from '@forge/api';
-import { actionError, buildCaseContext, resolveIssueKey, type ActionError } from '../domain/agentContext';
+import {
+  actionError,
+  buildCaseContext,
+  DUPLICATE_SAVE_REASON,
+  isDuplicateSave,
+  resolveIssueKey,
+  saveError,
+  type ActionError,
+} from '../domain/agentContext';
+import { canonicalJson, sha256Hex } from '../domain/certificate';
 import { resolveCaller } from './caller';
 import { statusCounts, validateReportDraft } from '../domain/report';
 import { INITIAL_NOT_SUBMITTED_MESSAGE } from '../domain/intermediateReport';
 import { firstSubmission } from '../domain/submission';
 import { panelState } from '../domain/regulatoryCase';
-import { getEvidence, getRegulatoryCase, saveReportVersion } from '../storage';
+import { getEvidence, getLastSave, getRegulatoryCase, saveReportVersion, setLastSave } from '../storage';
 
 /** Forge function context (second handler argument); the caller is resolved by resolveCaller. */
 interface ActionContext {
@@ -82,6 +93,17 @@ function draftKindOf(reportJson: string): unknown {
   }
 }
 
+/** Hash of what the agent sent (kind input + report JSON, key order ignored when it parses). */
+function contentHash(reportJson: string, kind: unknown): string {
+  let report: unknown = reportJson;
+  try {
+    report = JSON.parse(reportJson);
+  } catch {
+    // unparseable: hash the raw string
+  }
+  return sha256Hex(canonicalJson({ kind: kind ?? null, report }));
+}
+
 export async function saveReportDraft(payload: unknown, context?: ActionContext) {
   try {
     // requestedBy: /myself as the user, then the function context; never the payload.
@@ -89,37 +111,47 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
     const caller = await resolveCaller('save-report-draft', context);
     if (!caller) {
       console.log('save-report-draft: USER_UNKNOWN');
-      return actionError('USER_UNKNOWN', 'The user calling this action could not be identified, so the draft was not saved.');
+      return saveError('USER_UNKNOWN', 'The user calling this action could not be identified.');
     }
     const requestedBy = caller.accountId;
     const target = await issueFor('save-report-draft', payload);
-    if ('ok' in target) return target;
+    if ('ok' in target) return saveError(target.errorCode, target.message);
     const { issueKey } = target;
-
-    const c = await getRegulatoryCase(issueKey);
-    if (!c.ok) return actionError('STORAGE_ERROR', c.error);
-    if (!c.value) return actionError('CASE_NOT_OPEN', `No regulatory case is open for ${issueKey}.`);
-    if (panelState(c.value) !== 'classified') {
-      return actionError('CASE_NOT_CLASSIFIED', `The case for ${issueKey} is not classified as major yet.`);
-    }
-    const ev = await getEvidence(issueKey);
-    if (!ev.ok) return actionError('STORAGE_ERROR', ev.error);
-    if (!ev.value || ev.value.items.length === 0) {
-      return actionError('EVIDENCE_NOT_COLLECTED', `No evidence has been collected for ${issueKey}.`);
-    }
 
     const { reportJson, kind } = (payload ?? {}) as { reportJson?: unknown; kind?: unknown };
     if (typeof reportJson !== 'string' || reportJson.trim() === '') {
-      return actionError('SCHEMA_INVALID', 'reportJson is required: the full report as a JSON string', [
-        'reportJson: required string',
+      return saveError('SCHEMA_INVALID', '', [
+        { field: 'reportJson', problem: 'is missing', fix: 'Send the complete report as one JSON string in reportJson.' },
       ]);
     }
-
     // Empty kind input = not given: the report JSON's own kind decides.
     const requestedKind = typeof kind === 'string' && kind.trim() === '' ? undefined : kind;
+
+    // Stops retry loops: the same content from the same user on the issue within
+    // 60 s of the last recorded call is refused (refused calls are not recorded).
+    const hash = contentHash(reportJson, requestedKind);
+    const now = new Date();
+    if (isDuplicateSave(await getLastSave(issueKey, requestedBy), hash, now)) {
+      console.log(`save-report-draft: DUPLICATE_SAVE on ${issueKey}`);
+      return saveError('DUPLICATE_SAVE', DUPLICATE_SAVE_REASON);
+    }
+    await setLastSave(issueKey, requestedBy, { hash, at: now.toISOString() });
+
+    const c = await getRegulatoryCase(issueKey);
+    if (!c.ok) return saveError('STORAGE_ERROR', c.error);
+    if (!c.value) return saveError('CASE_NOT_OPEN', `No regulatory case is open for ${issueKey}.`);
+    if (panelState(c.value) !== 'classified') {
+      return saveError('CASE_NOT_CLASSIFIED', `The case for ${issueKey} is not classified as major yet.`);
+    }
+    const ev = await getEvidence(issueKey);
+    if (!ev.ok) return saveError('STORAGE_ERROR', ev.error);
+    if (!ev.value || ev.value.items.length === 0) {
+      return saveError('EVIDENCE_NOT_COLLECTED', `No evidence has been collected for ${issueKey}.`);
+    }
+
     const initialSubmission = firstSubmission(c.value.submissions, 'initial');
     if (!initialSubmission && (requestedKind ?? draftKindOf(reportJson)) === 'intermediate') {
-      return actionError('INITIAL_NOT_SUBMITTED', INITIAL_NOT_SUBMITTED_MESSAGE);
+      return saveError('INITIAL_NOT_SUBMITTED', INITIAL_NOT_SUBMITTED_MESSAGE);
     }
     const validated = validateReportDraft(
       reportJson,
@@ -127,11 +159,8 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
       requestedKind,
     );
     if (!validated.ok) {
-      return actionError(
-        'SCHEMA_INVALID',
-        'The draft was not saved. Fix every error listed in `errors` and call save-report-draft again.',
-        validated.errors,
-      );
+      console.log(`save-report-draft: SCHEMA_INVALID on ${issueKey}: ${validated.fieldErrors.map((e) => e.field).join(', ')}`);
+      return saveError('SCHEMA_INVALID', '', validated.fieldErrors);
     }
 
     const version = await saveReportVersion(issueKey, validated.body, 'rovo-agent', {
@@ -139,16 +168,16 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
       requestedBy,
     });
     return {
-      ok: true,
+      ok: true as const,
+      versionId: version.versionId,
       issueKey,
       kind: version.kind,
-      versionId: version.versionId,
       counts: statusCounts(version.body),
       missingInformation: version.body.missingInformation,
       message: `Draft ${version.versionId} saved. It is shown in the DORA Command Center panel on ${issueKey}.`,
     };
   } catch (e) {
     console.error('save-report-draft failed', e);
-    return actionError('INTERNAL_ERROR', e instanceof Error ? e.message : String(e));
+    return saveError('INTERNAL_ERROR', e instanceof Error ? e.message : String(e));
   }
 }

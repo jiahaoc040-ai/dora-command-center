@@ -6,6 +6,7 @@ import type { EvidenceRecord, EvidenceSource } from './evidence';
 import { INTERMEDIATE_BACKEND_FIELDS } from './intermediateReport';
 import { MAJOR_CRITERIA, panelState, type RegulatoryCase } from './regulatoryCase';
 import { BACKEND_FIELDS } from './report';
+import { fieldErrorText, type FieldError } from './reportRules';
 import { caseDeadlines, firstSubmission, nextReport, type ReportStage } from './submission';
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
@@ -58,6 +59,7 @@ export type ActionErrorCode =
   | 'EVIDENCE_NOT_COLLECTED'
   | 'INITIAL_NOT_SUBMITTED'
   | 'SCHEMA_INVALID'
+  | 'DUPLICATE_SAVE'
   | 'STORAGE_ERROR'
   | 'INTERNAL_ERROR';
 
@@ -65,15 +67,42 @@ export interface ActionError {
   ok: false;
   errorCode: ActionErrorCode;
   message: string;
-  errors?: string[];
 }
 
-export const actionError = (errorCode: ActionErrorCode, message: string, errors?: string[]): ActionError => ({
-  ok: false,
-  errorCode,
-  message,
-  ...(errors ? { errors } : {}),
-});
+export const actionError = (errorCode: ActionErrorCode, message: string): ActionError => ({ ok: false, errorCode, message });
+
+/** A failed save-report-draft: every failure carries fieldErrors (empty when no field is at fault). */
+export interface SaveError extends ActionError {
+  fieldErrors: FieldError[];
+}
+
+const NOT_SAVED = 'Draft NOT saved.';
+const DO_NOT_CLAIM = 'Do not claim the draft was saved.';
+
+/**
+ * The agent turns an action's result into its reply, so the message states
+ * the outcome first: "Draft NOT saved. Fix: 2.9 bcpActivated: cannot be
+ * inferred without a note. Do not claim the draft was saved."
+ */
+export function saveError(errorCode: ActionErrorCode, reason: string, fieldErrors: FieldError[] = []): SaveError {
+  const detail = fieldErrors.length > 0 ? `Fix: ${fieldErrors.map(fieldErrorText).join('; ')}.` : reason.trim();
+  return { ok: false, errorCode, message: `${NOT_SAVED} ${detail} ${DO_NOT_CLAIM}`, fieldErrors };
+}
+
+/** The last save-report-draft call of a user on an issue, for the duplicate check. */
+export interface LastSave {
+  hash: string;
+  at: string;
+}
+
+export const DUPLICATE_WINDOW_MS = 60_000;
+
+/** Same content (hash) from the same user within 60 seconds of the last recorded call. */
+export const isDuplicateSave = (last: LastSave | null | undefined, hash: string, now: Date): boolean =>
+  !!last && last.hash === hash && now.getTime() - Date.parse(last.at) < DUPLICATE_WINDOW_MS;
+
+export const DUPLICATE_SAVE_REASON =
+  'Duplicate save rejected: the same draft was sent less than 60 seconds ago. Do not send it again; tell the user the result of the previous call.';
 
 export interface CaseContext {
   ok: true;

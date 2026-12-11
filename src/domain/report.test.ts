@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { fieldErrorText } from './reportRules';
 import { classifyAsMajor, openCase, type RegulatoryCase } from './regulatoryCase';
 import {
   BACKEND_FIELDS,
@@ -56,7 +57,7 @@ function agentDraft(): Record<string, unknown> {
 const expectErrors = (r: ReturnType<typeof validateReportDraft>) => {
   if (r.ok) throw new Error('expected SCHEMA_INVALID');
   expect(r.errorCode).toBe('SCHEMA_INVALID');
-  return r.errors;
+  return r.fieldErrors.map(fieldErrorText);
 };
 
 describe('validateReportDraft: rule 1 (JSON + schema)', () => {
@@ -75,15 +76,15 @@ describe('validateReportDraft: rule 1 (JSON + schema)', () => {
     (d.bcpActivated as Record<string, unknown>) = { value: 'yes', evidenceIds: ['E1'], status: 'verified' };
     delete d.discovery;
     const errors = expectErrors(validateReportDraft(d, ctx()));
-    expect(errors.some((e) => e.startsWith('bcpActivated.value:'))).toBe(true);
-    expect(errors.some((e) => e.startsWith('discovery:'))).toBe(true);
+    expect(errors.some((e) => e.startsWith('2.9 bcpActivated.value:'))).toBe(true);
+    expect(errors.some((e) => e.startsWith('2.7 discovery: is missing'))).toBe(true);
   });
 
   it('rejects an unknown status value', () => {
     const d = agentDraft();
     (d.description as Record<string, unknown>).status = 'confirmed';
     const errors = expectErrors(validateReportDraft(d, ctx()));
-    expect(errors.some((e) => e.startsWith('description.status:'))).toBe(true);
+    expect(errors.some((e) => e.startsWith('2.4 description.status:'))).toBe(true);
   });
 });
 
@@ -97,7 +98,7 @@ describe('2.6 / 2.7 follow Annex II', () => {
 
   it.each([[['Germany']], [['de']], [['XX']], [['DEU']]])('2.6 rejects %j', (value) => {
     const errors = expectErrors(validateReportDraft(with_('geographicalSpread', verified(value)), ctx()));
-    expect(errors.some((e) => e.startsWith('geographicalSpread.value.0:') && e.includes('ISO 3166-1 alpha-2'))).toBe(true);
+    expect(errors.some((e) => e.startsWith('2.6 geographicalSpread.value.0:') && e.includes('ISO 3166-1 alpha-2'))).toBe(true);
   });
 
   it('2.7 accepts each Annex II value, copied exactly', () => {
@@ -108,15 +109,15 @@ describe('2.6 / 2.7 follow Annex II', () => {
 
   it('2.7 rejects free text', () => {
     const errors = expectErrors(validateReportDraft(with_('discovery', verified('Monitoring alert')), ctx()));
-    expect(errors.some((e) => e.startsWith('discovery.value:'))).toBe(true);
+    expect(errors.some((e) => e.startsWith('2.7 discovery.value:'))).toBe(true);
   });
 
   it('2.7 "other" requires otherSpecification, which is allowed only with "other"', () => {
     expect(validateReportDraft(with_('discovery', verified('other', { otherSpecification: 'Reported by a journalist' })), ctx()).ok).toBe(true);
-    expect(expectErrors(validateReportDraft(with_('discovery', verified('other')), ctx())).some((e) => e.startsWith('discovery'))).toBe(true);
+    expect(expectErrors(validateReportDraft(with_('discovery', verified('other')), ctx())).some((e) => e.startsWith('2.7 discovery.otherSpecification: value "other" requires'))).toBe(true);
     expect(
       expectErrors(validateReportDraft(with_('discovery', verified('staff', { otherSpecification: 'x' })), ctx())).some((e) =>
-        e.startsWith('discovery'),
+        e.startsWith('2.7 discovery.otherSpecification: otherSpecification is only allowed'),
       ),
     ).toBe(true);
   });
@@ -141,7 +142,7 @@ describe('validateReportDraft: rule 2 (evidence ids exist)', () => {
     const d = agentDraft();
     (d.description as Record<string, unknown>).evidenceIds = ['E1', 'E9'];
     const errors = expectErrors(validateReportDraft(d, ctx()));
-    expect(errors).toEqual(['description.evidenceIds: "E9" is not in the evidence registry (valid: E1, E2, E3, E4)']);
+    expect(errors).toEqual(['2.4 description.evidenceIds: "E9" is not in the evidence registry']);
   });
 });
 
@@ -150,7 +151,7 @@ describe('validateReportDraft: rule 3 (status consistency)', () => {
     const d = agentDraft();
     (d.discovery as Record<string, unknown>).evidenceIds = [];
     expect(expectErrors(validateReportDraft(d, ctx()))).toEqual([
-      'discovery: status "verified" must cite at least one evidence id',
+      '2.7 discovery: status "verified" must cite at least one evidence id',
     ]);
   });
 
@@ -158,15 +159,15 @@ describe('validateReportDraft: rule 3 (status consistency)', () => {
     const d = agentDraft();
     d.originatesFromThirdParty = { value: true, evidenceIds: [], status: 'inferred' };
     const errors = expectErrors(validateReportDraft(d, ctx()));
-    expect(errors).toContain('originatesFromThirdParty: status "inferred" must cite at least one evidence id');
-    expect(errors).toContain('originatesFromThirdParty: status "inferred" requires a note explaining the inference');
+    expect(errors).toContain('2.8 originatesFromThirdParty: status "inferred" must cite at least one evidence id');
+    expect(errors).toContain('2.8 originatesFromThirdParty: cannot be inferred without a note');
   });
 
   it('verified with a null or empty value is rejected', () => {
     const d = agentDraft();
     d.geographicalSpread = { value: [], evidenceIds: ['E1'], status: 'verified' };
     expect(expectErrors(validateReportDraft(d, ctx()))).toEqual([
-      'geographicalSpread: status "verified" requires a non-empty value; use status "unknown" instead',
+      '2.6 geographicalSpread: status "verified" requires a non-empty value',
     ]);
   });
 
@@ -175,8 +176,8 @@ describe('validateReportDraft: rule 3 (status consistency)', () => {
     d.bcpActivated = { value: false, evidenceIds: ['E2'], status: 'unknown' };
     const errors = expectErrors(validateReportDraft(d, ctx()));
     expect(errors).toEqual([
-      'bcpActivated: status "unknown" requires value null',
-      'bcpActivated: status "unknown" requires an empty evidenceIds list',
+      '2.9 bcpActivated: status "unknown" requires value null',
+      '2.9 bcpActivated: status "unknown" requires an empty evidenceIds list',
     ]);
   });
 
@@ -196,7 +197,7 @@ describe('validateReportDraft: rule 4 (backend overwrite)', () => {
       classificationCriteria: { value: ['data-losses'], evidenceIds: ['E1'], status: 'inferred', note: 'x' },
     };
     const r = validateReportDraft(d, ctx());
-    if (!r.ok) throw new Error(r.errors.join('\n'));
+    if (!r.ok) throw new Error(r.fieldErrors.map(fieldErrorText).join('\n'));
     const body = r.body as InitialNotification;
     expect(body.incidentReferenceCode).toMatchObject({ value: 'NB-NBOPS-1', status: 'verified', evidenceIds: [] });
     expect(body.detectedAt.value).toBe('2026-12-10T09:12:00.000Z');
@@ -206,7 +207,7 @@ describe('validateReportDraft: rule 4 (backend overwrite)', () => {
 
   it('fills backend fields the agent left out', () => {
     const r = validateReportDraft(agentDraft(), ctx());
-    if (!r.ok) throw new Error(r.errors.join('\n'));
+    if (!r.ok) throw new Error(r.fieldErrors.map(fieldErrorText).join('\n'));
     for (const k of BACKEND_FIELDS) expect((r.body as InitialNotification)[k].status).toBe('verified');
   });
 
@@ -225,7 +226,7 @@ describe('rule 5: missingInformation', () => {
       'bcpActivated: ask the BCM.',
     ];
     const r = validateReportDraft(d, ctx());
-    if (!r.ok) throw new Error(r.errors.join('\n'));
+    if (!r.ok) throw new Error(r.fieldErrors.map(fieldErrorText).join('\n'));
     // An entry citing "Annex I 2.1" would not count for 2.10.
     expect(r.body.missingInformation).toEqual([
       'Member States affected (Annex I 2.6): ask the payments service owner.',
@@ -311,7 +312,7 @@ describe('dora-report-skill references', () => {
   it('example-report.json validates against a registry with E1-E4', () => {
     const example = readFileSync(join(dir, 'references', 'example-report.json'), 'utf8');
     const r = validateReportDraft(example, ctx());
-    if (!r.ok) throw new Error(r.errors.join('\n'));
+    if (!r.ok) throw new Error(r.fieldErrors.map(fieldErrorText).join('\n'));
     expect(statusCounts(r.body)).toEqual({ verified: 7, inferred: 1, unknown: 2 });
   });
 

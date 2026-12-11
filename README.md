@@ -227,11 +227,19 @@ they are shown as stored and their approval hashes do not change.
   (`src/domain/report.ts`, `src/domain/intermediateReport.ts`):
   evidence ids must exist; verified / inferred cite at least one id (inferred also needs a
   `note`); unknown has `value: null` and no ids; `incidentReferenceCode`, `detectedAt`,
-  `classifiedMajorAt` and `classificationCriteria` are overwritten from the case (intermediate:
-  3.1 and 3.15, see above); unknown fields
+  `classifiedMajorAt` and `classificationCriteria` are optional for the agent and are filled in or
+  overwritten from the case (intermediate: 3.1 and 3.15, see above); unknown fields
   are added to `missingInformation`. Saved under `report:{issueKey}:{versionId}` (v1, v2...) and
-  appended to `case.reportVersionIds` in one KVS transaction. Errors come back as
-  `{ ok: false, errorCode: 'SCHEMA_INVALID', errors }` for the agent to fix.
+  appended to `case.reportVersionIds` in one KVS transaction.
+- Results: `{ ok: true, versionId: 'vN', ... }`, or for every failure
+  `{ ok: false, errorCode, message, fieldErrors: [{ field, problem, fix }] }` with a message such as
+  `Draft NOT saved. Fix: 2.9 bcpActivated: cannot be inferred without a note. Do not claim the draft
+  was saved.` (`fieldErrors` is empty when no field is at fault). Rovo turns the result into its
+  reply, so the outcome comes first.
+- Duplicate check: the same content (SHA-256 of the kind input and the canonical report JSON) from
+  the same user on the same issue within 60 seconds of their last call is refused with
+  `DUPLICATE_SAVE` ("Duplicate save rejected"), so a retry loop stops. KVS
+  `lastsave:{issueKey}:{accountId}` holds the last hash and time (TTL 1 hour).
 - The caller (`requestedBy`) is `GET /rest/api/3/myself` as the user, then the function
   context's `principal.accountId` / `accountId`; never the payload. Without one the action returns
   `USER_UNKNOWN`. Each call logs one line with the source used (`caller source=myself`).

@@ -66,7 +66,7 @@ export const IntermediateReportSchema = z.object({
   missingInformation: z.array(z.string()),
 });
 
-/** What the agent may send: backend fields may be omitted or anything (they are overwritten). */
+/** What the agent may send: the backend fields (3.1, 3.15) are optional and may hold anything (filled in or overwritten). */
 const AgentIntermediateSchema = IntermediateReportSchema.extend({
   competentAuthorityReference: z.unknown().optional(),
   duration: z.unknown().optional(),
@@ -143,22 +143,29 @@ export const INITIAL_NOT_SUBMITTED_MESSAGE =
  * missingInformation), plus: 3.3 not before 3.2; 3.1 and 3.15 set by the backend.
  */
 export function validateIntermediateDraft(parsedJson: unknown, ctx: IntermediateContext): ValidationResult<IntermediateReport> {
-  if (!ctx.initialSubmission) return invalid([INITIAL_NOT_SUBMITTED_MESSAGE]);
+  if (!ctx.initialSubmission) {
+    return invalid([{ field: 'kind', problem: INITIAL_NOT_SUBMITTED_MESSAGE, fix: 'Draft the initial notification instead (nextReport).' }]);
+  }
   const parsed = AgentIntermediateSchema.safeParse(parsedJson);
-  if (!parsed.success) return invalid(zodErrors(parsed.error));
+  if (!parsed.success) return invalid(zodErrors(parsed.error, 'intermediate'));
 
   const body = withIntermediateBackendFields(parsed.data as unknown as IntermediateReport, ctx.initialSubmission);
   const errors = fieldRuleErrors(body, INTERMEDIATE_BACKEND_FIELDS, ctx.evidenceIds);
   const { occurredAt, recoveredAt } = body;
   if (occurredAt.value && recoveredAt.value && Date.parse(recoveredAt.value) < Date.parse(occurredAt.value)) {
-    errors.push('recoveredAt: 3.3 (recovery) is before 3.2 (occurrence)');
+    errors.push({
+      field: '3.3 recoveredAt',
+      problem: '3.3 (recovery) is before 3.2 (occurrence)',
+      fix: 'Check 3.2 and 3.3 against the cited evidence; if either is not stated, use status "unknown" with value null and evidenceIds [].',
+    });
   }
   if (errors.length) return invalid(errors);
   return { ok: true, body: { ...body, missingInformation: completeMissingInformation(body) } };
 }
 
 /** JSON Schema for the skill's references/intermediate-schema.json (kept in sync by a unit test). */
-export const intermediateJsonSchema = (): unknown => z.toJSONSchema(IntermediateReportSchema);
+export const intermediateJsonSchema = (): unknown =>
+  z.toJSONSchema(IntermediateReportSchema.partial({ competentAuthorityReference: true, duration: true }));
 
 // ---------------------------------------------------------------------------
 // Skeleton (no Rovo)
