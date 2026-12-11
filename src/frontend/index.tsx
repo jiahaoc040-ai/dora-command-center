@@ -939,14 +939,36 @@ const FactOnlyNote = () => (
   <Text color="color.text.subtle">Fact-only — cannot be inferred</Text>
 );
 
+const NotAssessedField = ({
+  annex,
+  label,
+  factOnly,
+}: {
+  annex: string;
+  label: string;
+  factOnly: boolean;
+}) => (
+  <Stack space="space.050">
+    <Strong>
+      {annex} {label}
+    </Strong>
+    {factOnly ? <FactOnlyNote /> : null}
+    <FieldStatusBadge status="not-assessed" />
+    <Text>{NOT_IN_MVP_TEXT}</Text>
+  </Stack>
+);
+
 const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evidence[] }) => {
   const fmt = useFmt();
   const { versionKinds } = useContext(Display);
+  const [showOutOfScope, setShowOutOfScope] = useState(false);
   const entries: ReadonlyArray<{ key?: string; label: string; annex: string; inferenceAllowed?: false }> =
     report.kind === 'intermediate' ? INTERMEDIATE_ANNEX : REPORT_FIELDS;
   const unknownAnnexes = entries
     .filter((entry) => entry.key && fieldOf(report.body, entry.key).status === 'unknown')
     .map((entry) => entry.annex);
+  const inScope = entries.filter((entry) => entry.key);
+  const outOfScope = entries.filter((entry) => !entry.key);
   return (
   <Stack space="space.150">
     {unknownAnnexes.length > 0 ? (
@@ -957,20 +979,9 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
         <Text>Fields: {unknownAnnexes.join(', ')}</Text>
       </SectionMessage>
     ) : null}
-    {entries.map((entry) => {
+    {inScope.map((entry) => {
       const { key, label, annex } = entry;
-      if (!key) {
-        return (
-          <Stack key={annex} space="space.050">
-            <Strong>
-              {annex} {label}
-            </Strong>
-            {isFactOnly(entry) ? <FactOnlyNote /> : null}
-            <FieldStatusBadge status="not-assessed" />
-            <Text>{NOT_IN_MVP_TEXT}</Text>
-          </Stack>
-        );
-      }
+      if (!key) return null;
       const field = fieldOf(report.body, key);
       if (field.status === 'not-applicable') {
         return (
@@ -1027,6 +1038,28 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
         </Stack>
       );
     })}
+    {outOfScope.length > 0 ? (
+      <Stack space="space.100">
+        <Inline space="space.100" alignBlock="center">
+          <Heading size="small">
+            {outOfScope.length} field{outOfScope.length === 1 ? '' : 's'} outside MVP scope
+          </Heading>
+          <Button appearance="subtle" onClick={() => setShowOutOfScope((v) => !v)}>
+            {showOutOfScope ? 'Hide' : 'Show'}
+          </Button>
+        </Inline>
+        {showOutOfScope
+          ? outOfScope.map((entry) => (
+              <NotAssessedField
+                key={entry.annex}
+                annex={entry.annex}
+                label={entry.label}
+                factOnly={isFactOnly(entry)}
+              />
+            ))
+          : null}
+      </Stack>
+    ) : null}
   </Stack>
   );
 };
