@@ -3,7 +3,7 @@
  * missingInformation), used by report.ts and intermediateReport.ts.
  */
 import { z } from 'zod';
-import { fieldOf, fieldsFor, type ReportBody, type ReportField, type ReportKind } from './reportFields';
+import { fieldOf, fieldsFor, isFactOnly, type ReportBody, type ReportField, type ReportKind } from './reportFields';
 
 export const fieldSchema = <T extends z.ZodTypeAny>(value: T) =>
   z.object({
@@ -99,6 +99,42 @@ export function fieldRuleErrors(
       if (!hasValue(f.value)) err(key, `status "${f.status}" requires a non-empty value`, `${UNKNOWN_FIX[0].toUpperCase()}${UNKNOWN_FIX.slice(1)}.`);
       if (f.status === 'inferred' && !f.note?.trim()) {
         err(key, 'cannot be inferred without a note', `Add a one-sentence note explaining the inference, or ${UNKNOWN_FIX}.`);
+      }
+    }
+  }
+  return errors;
+}
+
+/**
+ * Second line of defence for fact-only fields: a "verified" note that reads as
+ * an inference or as a conclusion from missing evidence.
+ */
+export const INFERENCE_NOTE =
+  /\b(infer\w*|impl(?:y|ies|ied)|likely|unlikely|presum\w*|assum\w*|probabl[ey]|suggest\w*|appears?|seems?|no (?:evidence|indication|mention|record|sign)|not (?:mentioned|stated|indicated|documented)|does not (?:mention|say|state)|absence)\b/i;
+
+const FACT_ONLY_FIX =
+  'Use status "verified" only when the cited evidence states it directly; otherwise use status "unknown" with value null and evidenceIds [], and say in missingInformation whom to ask.';
+
+/**
+ * Fact-only fields (inferenceAllowed: false; whether something happened, was
+ * activated or was reported): never "inferred", and a "verified" note must
+ * not read as an inference.
+ */
+export function factOnlyErrors(body: ReportBody): FieldError[] {
+  const errors: FieldError[] = [];
+  for (const f of fieldsFor(body.kind)) {
+    if (!isFactOnly(f)) continue;
+    const field = fieldOf(body, f.key);
+    if (field.status === 'inferred') {
+      errors.push({ field: `${f.annex} ${f.key}`, problem: 'is fact-only: it cannot be inferred', fix: FACT_ONLY_FIX });
+    } else if (field.status === 'verified') {
+      const hit = field.note ? INFERENCE_NOTE.exec(field.note) : null;
+      if (hit) {
+        errors.push({
+          field: `${f.annex} ${f.key}.note`,
+          problem: `is fact-only, and the note reads as an inference ("${hit[0]}")`,
+          fix: FACT_ONLY_FIX,
+        });
       }
     }
   }

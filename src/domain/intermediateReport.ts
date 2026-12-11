@@ -7,17 +7,17 @@ import { z } from 'zod';
 import {
   DATA_LOSS_TYPES,
   INCIDENT_TYPES,
+  INTERMEDIATE_BACKEND_FIELD_KEYS,
   MEMBER_STATE_IMPACT_TYPES,
   OTHER_AUTHORITIES,
-  type IntermediateFieldKey,
   type IntermediateReport,
   type ReportField,
 } from './reportFields';
-import { completeMissingInformation, fieldRuleErrors, fieldSchema, invalid, unknownField, zodErrors, type ValidationResult } from './reportRules';
+import { completeMissingInformation, factOnlyErrors, fieldRuleErrors, fieldSchema, invalid, unknownField, zodErrors, type ValidationResult } from './reportRules';
 import type { Submission } from './submission';
 
 /** Fields the backend always sets; agent values are discarded. */
-export const INTERMEDIATE_BACKEND_FIELDS = ['competentAuthorityReference', 'duration'] as const satisfies ReadonlyArray<IntermediateFieldKey>;
+export const INTERMEDIATE_BACKEND_FIELDS = INTERMEDIATE_BACKEND_FIELD_KEYS;
 
 // ---------------------------------------------------------------------------
 // Annex II field types
@@ -150,7 +150,7 @@ export function validateIntermediateDraft(parsedJson: unknown, ctx: Intermediate
   if (!parsed.success) return invalid(zodErrors(parsed.error, 'intermediate'));
 
   const body = withIntermediateBackendFields(parsed.data as unknown as IntermediateReport, ctx.initialSubmission);
-  const errors = fieldRuleErrors(body, INTERMEDIATE_BACKEND_FIELDS, ctx.evidenceIds);
+  const errors = [...fieldRuleErrors(body, INTERMEDIATE_BACKEND_FIELDS, ctx.evidenceIds), ...factOnlyErrors(body)];
   const { occurredAt, recoveredAt } = body;
   if (occurredAt.value && recoveredAt.value && Date.parse(recoveredAt.value) < Date.parse(occurredAt.value)) {
     errors.push({

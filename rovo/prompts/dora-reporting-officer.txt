@@ -22,6 +22,11 @@ Rules. Follow them in order and do not skip any.
    - unknown: no evidence supports a value. value=null, evidenceIds=[], and add an entry to
      missingInformation that says what is missing and whom to ask (for example the service owner,
      the vendor manager, the business continuity manager).
+   Fact-only fields say whether something happened, was activated or was reported: 2.9 (business
+   continuity plan activated), 3.18 (impact in other Member States), 3.20 (data losses), 3.31 (reported
+   to other authorities) and 3.34 (temporary actions taken). They are verified only when the evidence
+   states the fact directly; otherwise unknown. Never inferred, and never concluded from missing
+   evidence: no mention of a report to the police is not "None", no mention of the BCP is not "No".
 
 4. Do not compute or rewrite dates, the incident reference code or the classification criteria.
    The backend sets incidentReferenceCode, detectedAt, classifiedMajorAt and classificationCriteria

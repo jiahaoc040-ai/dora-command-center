@@ -206,3 +206,10 @@ describe('chain summary with submissions', () => {
     );
   });
 });
+
+describe('chainSummary labels', () => {
+  it('uses the per-kind label when given', () => {
+    const chain = { links: [{ versionId: 'v3', hash: 'a'.repeat(64), linked: true }], broken: false };
+    expect(chainSummary(chain as never, [], (id) => (id === 'v3' ? 'Intermediate report v1' : id))).toMatch(/^Approved chain: Intermediate report v1 \(/);
+  });
+});

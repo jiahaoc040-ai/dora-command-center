@@ -15,7 +15,17 @@ import {
   validateReportDraft,
   type InitialNotification,
 } from './report';
-import { DISCOVERY_CHOICES, isCountryCodeList, valueWithSpecification } from './reportFields';
+import {
+  DISCOVERY_CHOICES,
+  INTERMEDIATE_ANNEX,
+  isCountryCodeList,
+  isFactOnly,
+  REPORT_FIELDS,
+  backendSourceText,
+  kindVersionNumber,
+  valueWithSpecification,
+  versionLabel,
+} from './reportFields';
 import { ISO_3166_ALPHA2 } from './iso3166';
 
 const entity = { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' };
@@ -325,5 +335,58 @@ describe('dora-report-skill references', () => {
     expect(get('description').length).toBeLessThanOrEqual(1024);
     expect(get('allowed-tools').split(' ').sort()).toEqual(['get-case-context', 'save-report-draft']);
     expect(md.split('\n').length).toBeLessThanOrEqual(500);
+  });
+});
+
+describe('fact-only fields (inferenceAllowed: false)', () => {
+  const draftWith = (bcpActivated: Record<string, unknown>) => ({ ...agentDraft(), bcpActivated });
+
+  it('the lists follow the Annex II "whether ... happened / activated / reported" fields', () => {
+    expect(REPORT_FIELDS.filter(isFactOnly).map((f) => f.annex)).toEqual(['2.9']);
+    expect(INTERMEDIATE_ANNEX.filter(isFactOnly).map((f) => f.annex)).toEqual(['3.8', '3.13', '3.18', '3.20', '3.30', '3.31', '3.33', '3.34']);
+  });
+
+  it('2.9 cannot be inferred', () => {
+    const errors = expectErrors(validateReportDraft(draftWith({ value: false, evidenceIds: ['E1'], status: 'inferred', note: 'E1 says nothing about the BCP.' }), ctx()));
+    expect(errors).toEqual(['2.9 bcpActivated: is fact-only: it cannot be inferred']);
+  });
+
+  it('2.9 verified with a note that reads as an inference is rejected (second line of defence)', () => {
+    for (const note of ['No evidence of a BCP activation.', 'Not mentioned in the comments.', 'The rollback implies the plan was used.', 'Likely activated.']) {
+      const errors = expectErrors(validateReportDraft(draftWith({ value: true, evidenceIds: ['E1'], status: 'verified', note }), ctx()));
+      expect(errors[0]).toMatch(/^2\.9 bcpActivated\.note: is fact-only, and the note reads as an inference/);
+    }
+  });
+
+  it('2.9 verified when the evidence states it, or unknown, is accepted; 2.8 stays inferable', () => {
+    expect(validateReportDraft(draftWith({ value: true, evidenceIds: ['E1'], status: 'verified', note: 'E1: "BCP invoked at 09:20".' }), ctx()).ok).toBe(true);
+    expect(validateReportDraft(draftWith({ value: true, evidenceIds: ['E1'], status: 'verified' }), ctx()).ok).toBe(true);
+    // agentDraft() has 2.8 inferred and 2.9 unknown
+    expect(validateReportDraft(agentDraft(), ctx()).ok).toBe(true);
+  });
+});
+
+describe('display: per-kind version numbers and backend sources', () => {
+  const kinds = { v1: 'initial', v2: 'initial', v3: 'intermediate', v4: 'intermediate', v5: 'initial' } as const;
+
+  it('numbers versions per kind; the stored id is unchanged', () => {
+    expect(versionLabel({ versionId: 'v3', kind: 'intermediate' }, kinds)).toBe('Intermediate report v1');
+    expect(versionLabel({ versionId: 'v4', kind: 'intermediate' }, kinds)).toBe('Intermediate report v2');
+    expect(versionLabel({ versionId: 'v2', kind: 'initial' }, kinds)).toBe('Initial notification v2');
+    expect(versionLabel({ versionId: 'v5', kind: 'initial' }, kinds)).toBe('Initial notification v3');
+    // a version not yet in the map counts itself
+    expect(kindVersionNumber('v6', 'intermediate', kinds)).toBe(3);
+    expect(versionLabel({ versionId: 'v1', kind: 'initial' }, {})).toBe('Initial notification v1');
+  });
+
+  it('backend fields name their source instead of evidence ids', () => {
+    const f = (evidenceIds: string[]) => ({ value: 'x', evidenceIds, status: 'verified' as const });
+    for (const key of ['incidentReferenceCode', 'detectedAt', 'classifiedMajorAt', 'classificationCriteria']) {
+      expect(backendSourceText('initial', key, f([]), kinds)).toBe('Source: regulatory case record');
+    }
+    expect(backendSourceText('initial', 'description', f(['E1']), kinds)).toBeNull();
+    expect(backendSourceText('intermediate', 'competentAuthorityReference', f(['submission:v2']), kinds)).toBe('Source: submission v2');
+    expect(backendSourceText('intermediate', 'duration', f(['E1', 'E2']), kinds)).toBe('Computed: recovery − occurrence');
+    expect(backendSourceText('intermediate', 'occurredAt', f(['E1']), kinds)).toBeNull();
   });
 });

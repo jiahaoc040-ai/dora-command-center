@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   caseDeadlines,
   checkSubmission,
+  defaultSubmissionTime,
   draftKind,
   firstSubmission,
   isSubmittedLate,
@@ -236,5 +237,26 @@ describe('stage and deadlines from submissions', () => {
     expect(caseDeadlines({ ...c, submissions: [initial, intermediate, update] })!.finalDeadline.toISOString()).toBe(
       '2027-01-13T10:00:00.000Z',
     );
+  });
+});
+
+describe('submission time at minute precision', () => {
+  const at0742 = approved({ approvedAt: '2026-12-10T07:17:42.000Z' });
+  const at = (submittedAt: string) => checkSubmission(req({ version: at0742, submittedAt, now: new Date('2026-12-10T07:20:00Z') }));
+
+  it('the approval minute itself is not before the approval', () => {
+    expect(at('2026-12-10T07:17:00Z').ok).toBe(true);
+    expect(error(at('2026-12-10T07:16:59Z'))).toMatch(/before the approval/);
+  });
+
+  it('default: max(now, approvedAt), rounded up to the next minute', () => {
+    // approved 07:17:42, form opened at 07:17:50 -> 07:18 (was 07:17, refused)
+    expect(defaultSubmissionTime(new Date('2026-12-10T07:17:50Z'), '2026-12-10T07:17:42.000Z').toISOString()).toBe('2026-12-10T07:18:00.000Z');
+    // clock behind the approval time -> the approval time, rounded up
+    expect(defaultSubmissionTime(new Date('2026-12-10T07:17:30Z'), '2026-12-10T07:17:42.000Z').toISOString()).toBe('2026-12-10T07:18:00.000Z');
+    expect(defaultSubmissionTime(new Date('2026-12-10T09:00:01Z'), '2026-12-10T07:17:42.000Z').toISOString()).toBe('2026-12-10T09:01:00.000Z');
+    expect(defaultSubmissionTime(new Date('2026-12-10T09:00:00Z')).toISOString()).toBe('2026-12-10T09:00:00.000Z');
+    // the default is always accepted by the server
+    expect(at(defaultSubmissionTime(new Date('2026-12-10T07:17:43Z'), at0742.approvedAt).toISOString()).ok).toBe(true);
   });
 });

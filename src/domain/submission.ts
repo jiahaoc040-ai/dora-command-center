@@ -39,6 +39,19 @@ export interface Submission extends SubmissionContent {
 
 export const REGULATOR_REFERENCE_MAX = 200;
 export const REGULATOR_REFERENCE_REQUIRED_MESSAGE = 'The regulator reference is required.';
+const MINUTE_MS = 60_000;
+const minuteOf = (d: Date): number => Math.floor(d.getTime() / MINUTE_MS);
+
+/**
+ * Default submission time in the form: the later of now and the approval time,
+ * rounded up to the whole minute, so it is never before the approval.
+ */
+export function defaultSubmissionTime(now: Date, approvedAt?: string): Date {
+  const approved = approvedAt ? Date.parse(approvedAt) : NaN;
+  const t = Number.isFinite(approved) ? Math.max(now.getTime(), approved) : now.getTime();
+  return new Date(Math.ceil(t / MINUTE_MS) * MINUTE_MS);
+}
+
 /** submittedAt may be at most this far in the future (clock skew). */
 export const SUBMISSION_SKEW_MS = 5 * 60_000;
 
@@ -99,8 +112,8 @@ export function checkSubmission(r: SubmissionRequest): Check<SubmissionContent> 
   }
   const at = typeof r.submittedAt === 'string' ? parseJiraDateTime(r.submittedAt.trim()) : null;
   if (!at) return { ok: false, error: 'submittedAt must be a timestamp with a time zone.' };
-  const approvedAt = new Date(v.approvedAt);
-  if (at.getTime() < approvedAt.getTime()) {
+  // Minute precision (the form has no seconds): the approval minute itself is not before the approval.
+  if (minuteOf(at) < minuteOf(new Date(v.approvedAt))) {
     return { ok: false, error: 'The submission time cannot be before the approval time.' };
   }
   if (at.getTime() > r.now.getTime() + SUBMISSION_SKEW_MS) {

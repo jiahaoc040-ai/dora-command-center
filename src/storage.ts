@@ -19,6 +19,7 @@ import {
 } from './domain/report';
 import type { Section } from './shared/types';
 import type { LastSave } from './domain/agentContext';
+import type { VersionKinds } from './domain/reportFields';
 
 export async function getRegulatoryCase(issueKey: string): Promise<Section<RegulatoryCase | null>> {
   const stored = await kvs.get<unknown>(caseKey(issueKey));
@@ -139,6 +140,13 @@ export async function getReportVersion(issueKey: string, versionId: string): Pro
 /** Writes a reviewed version. Callers only pass versions that were drafts (approved ones are never rewritten). */
 export async function putReportVersion(issueKey: string, version: ReportVersion): Promise<void> {
   await kvs.set(reportKey(issueKey, version.versionId), version);
+}
+
+/** versionId -> kind of every stored version of the case, for the per-kind display numbers. */
+export async function getVersionKinds(issueKey: string, regulatoryCase: RegulatoryCase | null): Promise<VersionKinds> {
+  const ids = regulatoryCase?.reportVersionIds ?? [];
+  const versions = await Promise.all(ids.map((id) => getReportVersion(issueKey, id)));
+  return Object.fromEntries(versions.flatMap((v) => (v ? [[v.versionId, v.kind]] : [])));
 }
 
 /**

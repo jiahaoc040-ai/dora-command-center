@@ -389,15 +389,15 @@ describe('save-report-draft: backend fields optional (2.1, 2.2, 2.3, 2.5; 3.1, 3
 describe('save-report-draft: response shape', () => {
   it('a field error: Draft NOT saved, with field, problem and fix', async () => {
     const d = JSON.parse(example);
-    d.bcpActivated = { value: true, evidenceIds: ['E2'], status: 'inferred' };
+    d.otherInformation = { value: 'Card scheme informed.', evidenceIds: ['E2'], status: 'inferred' };
     const r = await saveReportDraft(inContext({ reportJson: JSON.stringify(d) }), fnContext('acc-9'));
     expect(r).toEqual({
       ok: false,
       errorCode: 'SCHEMA_INVALID',
-      message: 'Draft NOT saved. Fix: 2.9 bcpActivated: cannot be inferred without a note. Do not claim the draft was saved.',
+      message: 'Draft NOT saved. Fix: 2.10 otherInformation: cannot be inferred without a note. Do not claim the draft was saved.',
       fieldErrors: [
         {
-          field: '2.9 bcpActivated',
+          field: '2.10 otherInformation',
           problem: 'cannot be inferred without a note',
           fix: 'Add a one-sentence note explaining the inference, or use status "unknown" with value null and evidenceIds [].',
         },
@@ -467,10 +467,10 @@ describe('save-report-draft: duplicate saves', () => {
 
   it('a failing draft sent again unchanged is rejected too; a changed one is validated', async () => {
     const d = JSON.parse(example);
-    d.bcpActivated = { value: true, evidenceIds: ['E2'], status: 'inferred' };
+    d.otherInformation = { value: 'Card scheme informed.', evidenceIds: ['E2'], status: 'inferred' };
     expect(await save(JSON.stringify(d))).toMatchObject({ errorCode: 'SCHEMA_INVALID' });
     expect(await save(JSON.stringify(d))).toMatchObject({ errorCode: 'DUPLICATE_SAVE' });
-    d.bcpActivated.note = 'E2 says the continuity plan was invoked.';
+    d.otherInformation.note = 'E2 mentions a call with the card scheme.';
     expect(await save(JSON.stringify(d))).toMatchObject({ ok: true, versionId: 'v1' });
   });
 
@@ -478,5 +478,33 @@ describe('save-report-draft: duplicate saves', () => {
     expect(await save(example)).toMatchObject({ ok: true, versionId: 'v1' });
     expect(await save(example, 'acc-other')).toMatchObject({ ok: true, versionId: 'v2' });
     expect(await saveReportDraft(inContext({ reportJson: example, kind: 'initial' }), fnContext('acc-9'))).toMatchObject({ ok: true, versionId: 'v3' });
+  });
+});
+
+describe('save-report-draft: fact-only fields (rehearsal: 3.31 "None" inferred was saved)', () => {
+  it('3.31 inferred is rejected, nothing stored', async () => {
+    store.set('case:NBOPS-1', { ...classifiedCase, reportVersionIds: ['v1'], submissions: [initialSubmission] });
+    const d = JSON.parse(intermediateExample);
+    d.otherAuthoritiesReported = { value: ['None'], evidenceIds: ['E1'], status: 'inferred', note: 'No evidence of reporting.' };
+    const r = await saveReportDraft(inContext({ reportJson: JSON.stringify(d), kind: 'intermediate' }), fnContext('acc-9'));
+    expect(r).toMatchObject({
+      ok: false,
+      errorCode: 'SCHEMA_INVALID',
+      message: expect.stringMatching(/^Draft NOT saved\. Fix: 3\.31 otherAuthoritiesReported: is fact-only: it cannot be inferred\./),
+      fieldErrors: [{ field: '3.31 otherAuthoritiesReported', problem: 'is fact-only: it cannot be inferred' }],
+    });
+    expect(store.has('report:NBOPS-1:v2')).toBe(false);
+  });
+
+  it('a saved intermediate draft is labelled per kind: Intermediate report v1 (stored id v2)', async () => {
+    store.set('case:NBOPS-1', { ...classifiedCase, reportVersionIds: ['v1'], submissions: [initialSubmission] });
+    store.set('report:NBOPS-1:v1', { versionId: 'v1', kind: 'initial' });
+    const r = await saveReportDraft(inContext({ reportJson: intermediateExample, kind: 'intermediate' }), fnContext('acc-9'));
+    expect(r).toMatchObject({
+      ok: true,
+      versionId: 'v2',
+      versionLabel: 'Intermediate report v1',
+      message: expect.stringMatching(/^Draft v2 saved \(Intermediate report v1\)\./),
+    });
   });
 });

@@ -30,7 +30,8 @@ import { statusCounts, validateReportDraft } from '../domain/report';
 import { INITIAL_NOT_SUBMITTED_MESSAGE } from '../domain/intermediateReport';
 import { firstSubmission } from '../domain/submission';
 import { panelState } from '../domain/regulatoryCase';
-import { getEvidence, getLastSave, getRegulatoryCase, saveReportVersion, setLastSave } from '../storage';
+import { getEvidence, getLastSave, getRegulatoryCase, getVersionKinds, saveReportVersion, setLastSave } from '../storage';
+import { versionLabel } from '../domain/reportFields';
 
 /** Forge function context (second handler argument); the caller is resolved by resolveCaller. */
 interface ActionContext {
@@ -167,14 +168,18 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
       createdBy: requestedBy,
       requestedBy,
     });
+    // The label numbers versions per kind ("Intermediate report v1"); versionId is the stored id.
+    const updatedCase = await getRegulatoryCase(issueKey);
+    const label = versionLabel(version, updatedCase.ok ? await getVersionKinds(issueKey, updatedCase.value) : {});
     return {
       ok: true as const,
       versionId: version.versionId,
+      versionLabel: label,
       issueKey,
       kind: version.kind,
       counts: statusCounts(version.body),
       missingInformation: version.body.missingInformation,
-      message: `Draft ${version.versionId} saved. It is shown in the DORA Command Center panel on ${issueKey}.`,
+      message: `Draft ${version.versionId} saved (${label}). It is shown in the DORA Command Center panel on ${issueKey}.`,
     };
   } catch (e) {
     console.error('save-report-draft failed', e);

@@ -139,7 +139,7 @@ describe('review flow', () => {
     expect(posted[0].path).toBe('/rest/api/3/issue/NBOPS-1/comment');
     const text = JSON.stringify(posted[0].body);
     expect(text).toMatch(
-      new RegExp(`DORA initial notification v1 approved by Alex Approver at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC \\(.*CET\\)\\. SHA-256: ${ok.value!.hash}`),
+      new RegExp(`DORA Initial notification v1 \\(version id v1\\) approved by Alex Approver at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC \\(.*CET\\)\\. SHA-256: ${ok.value!.hash}`),
     );
 
     // Approved versions are immutable.
@@ -301,7 +301,7 @@ describe('submission to the regulator', () => {
     expect(posted).toHaveLength(1);
     expect(JSON.stringify(posted[0].body)).toMatch(
       new RegExp(
-        `DORA initial notification v1 submitted to the regulator by Alex Approver at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC \\(.*CET\\)\\. ` +
+        `DORA Initial notification v1 \\(version id v1\\) submitted to the regulator by Alex Approver at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC \\(.*CET\\)\\. ` +
           `Reference: BaFin-2026-0042\\. Submission hash: ${sub.submissionHash}`,
       ),
     );
@@ -492,7 +492,7 @@ describe('intermediate report flow', () => {
     expect(a2.ok).toBe(true);
     // One chain per case: the intermediate report links to the approved initial notification.
     expect(a2.value!.prevHash).toBe(v1.hash);
-    expect(JSON.stringify(posted[0].body)).toMatch(/DORA intermediate report v2 approved by Alex Approver/);
+    expect(JSON.stringify(posted[0].body)).toMatch(/DORA Intermediate report v1 \(version id v2\) approved by Alex Approver/);
 
     const verified = await call<{ ok: boolean; value: { verified: boolean; prevHashMatches: boolean } }>('verifyReport', 'acc-x', {
       versionId: 'v2',
@@ -510,7 +510,7 @@ describe('intermediate report flow', () => {
       ['v1', 'initial'],
       ['v2', 'intermediate'],
     ]);
-    expect(JSON.stringify(posted[0].body)).toMatch(/DORA intermediate report v2 submitted to the regulator by Alex Approver/);
+    expect(JSON.stringify(posted[0].body)).toMatch(/DORA Intermediate report v1 \(version id v2\) submitted to the regulator by Alex Approver/);
 
     const v2verify = await call<{ ok: boolean; value: { verified: boolean; submission: { verified: boolean } } }>('verifyReport', 'acc-x', {
       versionId: 'v2',

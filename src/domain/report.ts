@@ -14,6 +14,7 @@ import type { Submission } from './submission';
 import { validateIntermediateDraft } from './intermediateReport';
 import {
   completeMissingInformation,
+  factOnlyErrors,
   fieldRuleErrors,
   fieldSchema,
   invalid,
@@ -37,20 +38,15 @@ export {
   type ReportStatus,
   type InitialNotification,
   type ReportField,
-  type ReportFieldKey,
+ 
   type ReportVersion,
 } from './reportFields';
 export { completeMissingInformation, fieldErrorText, type FieldError, type ValidationResult } from './reportRules';
-import { DISCOVERY_CHOICES, type DraftedBy, type InitialNotification, type ReportBody, type ReportFieldKey, type ReportKind, type ReportVersion } from './reportFields';
+import { DISCOVERY_CHOICES, INITIAL_BACKEND_FIELDS, type DraftedBy, type InitialNotification, type ReportBody, type ReportKind, type ReportVersion } from './reportFields';
 import { ISO_3166_ALPHA2 } from './iso3166';
 
 /** Fields the backend always sets from the regulatory case; agent values are discarded. */
-export const BACKEND_FIELDS = [
-  'incidentReferenceCode',
-  'detectedAt',
-  'classifiedMajorAt',
-  'classificationCriteria',
-] as const satisfies ReadonlyArray<ReportFieldKey>;
+export const BACKEND_FIELDS = INITIAL_BACKEND_FIELDS;
 
 // ---------------------------------------------------------------------------
 // zod schema
@@ -199,7 +195,7 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
   if (!parsed.success) return invalid(zodErrors(parsed.error, 'initial'));
 
   const body: InitialNotification = { ...parsed.data, ...backendFields(ctx.regulatoryCase) } as InitialNotification;
-  const errors = [...fieldRuleErrors(body, BACKEND_FIELDS, ctx.evidenceIds), ...discoveryErrors(body.discovery)];
+  const errors = [...fieldRuleErrors(body, BACKEND_FIELDS, ctx.evidenceIds), ...discoveryErrors(body.discovery), ...factOnlyErrors(body)];
   if (errors.length) return invalid(errors);
   return { ok: true, body: { ...body, missingInformation: completeMissingInformation(body) } };
 }

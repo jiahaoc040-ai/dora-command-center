@@ -1,7 +1,7 @@
 import type { RegulatoryCase } from '../domain/regulatoryCase';
 // Type-only: evidence.ts uses node:crypto, which must not reach the UI Kit bundle.
 import type { Evidence, EvidenceRecord, EvidenceSource, EvidenceWarning } from '../domain/evidence';
-import type { FieldStatus, InitialNotification, ReportField, ReportReview, ReportStatus, ReportVersion } from '../domain/reportFields';
+import type { FieldStatus, InitialNotification, ReportField, ReportReview, ReportStatus, ReportVersion, VersionKinds } from '../domain/reportFields';
 import type { VerifyOutcome } from '../domain/certificate';
 
 export type { RegulatoryCase, Evidence, EvidenceRecord, EvidenceSource, EvidenceWarning };
@@ -38,6 +38,8 @@ export interface PanelData {
   timeZone: string;
   /** accountId -> display name, for the ids that could be resolved. */
   people: Record<string, string>;
+  /** versionId -> kind of every report version, for "Intermediate report v1" labels. */
+  versionKinds: VersionKinds;
 }
 
 /** Result of getReport (null: no draft yet) and generateSkeleton (always a version). */

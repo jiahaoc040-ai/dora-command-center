@@ -62,7 +62,7 @@ function agentDraft(): Record<string, unknown> {
     transactionsAffectedPercent: unknown(),
     transactionsValue: unknown(),
     serviceDowntime: { value: '00:01:38', evidenceIds: ['E1', 'E2'], status: 'inferred', note: 'Start in E1, recovery in E2.' },
-    memberStateImpactTypes: { value: ['clients'], evidenceIds: ['E1'], status: 'inferred', note: 'E1: customers in five markets.' },
+    memberStateImpactTypes: { value: ['clients'], evidenceIds: ['E1'], status: 'verified' },
     memberStateImpactDescription: {
       value: 'Customers in Germany, France, the Netherlands, Spain and Italy could not send SEPA Instant Payments.',
       evidenceIds: ['E1'],
@@ -150,7 +150,7 @@ describe('intermediate schema', () => {
 
   it('every unknown field is listed in missingInformation with its Annex I number', () => {
     const body = bodyOf(validateReportDraft(agentDraft(), ctx()));
-    expect(statusCounts(body)).toEqual({ verified: 8, inferred: 3, unknown: 6 });
+    expect(statusCounts(body)).toEqual({ verified: 9, inferred: 2, unknown: 6 });
     expect(body.missingInformation).toContain('Value of affected transactions (Annex I 3.11): not supported by collected evidence');
     expect(body.missingInformation).toHaveLength(6);
   });
@@ -244,6 +244,28 @@ describe('README mapping table', () => {
     for (const e of INTERMEDIATE_ANNEX) {
       const impl = e.key ? `\`${e.key}\`` : 'Not assessed (outside MVP scope)';
       expect(readme).toContain(`| ${e.annex} | ${e.label} | ${e.type} | ${impl}`);
+    }
+  });
+});
+
+describe('fact-only fields in the intermediate report', () => {
+  it('3.31 "None" inferred from missing evidence is rejected (rehearsal finding)', () => {
+    const d = agentDraft();
+    d.otherAuthoritiesReported = { value: ['None'], evidenceIds: ['E1'], status: 'inferred', note: 'No evidence of reporting to other authorities.' };
+    expect(errorsOf(validateReportDraft(d, ctx()))).toEqual(['3.31 otherAuthoritiesReported: is fact-only: it cannot be inferred']);
+  });
+
+  it('3.31 verified with a note that reads as an inference is rejected', () => {
+    const d = agentDraft();
+    d.otherAuthoritiesReported = { value: ['None'], evidenceIds: ['E1'], status: 'verified', note: 'Not mentioned in the evidence.' };
+    expect(errorsOf(validateReportDraft(d, ctx()))[0]).toMatch(/^3\.31 otherAuthoritiesReported\.note: is fact-only/);
+  });
+
+  it('3.18, 3.20 and 3.34 cannot be inferred either', () => {
+    for (const [key, value] of [['memberStateImpactTypes', ['clients']], ['dataLosses', ['availability']], ['temporaryActionsDescription', 'Rollback']] as const) {
+      const d = agentDraft();
+      (d as Record<string, unknown>)[key] = { value, evidenceIds: ['E1'], status: 'inferred', note: 'From E1.' };
+      expect(errorsOf(validateReportDraft(d, ctx()))).toEqual([expect.stringMatching(new RegExp(`^3\\.\\d+ ${key}: is fact-only`))]);
     }
   });
 });

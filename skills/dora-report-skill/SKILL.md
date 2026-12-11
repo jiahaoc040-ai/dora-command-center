@@ -106,6 +106,25 @@ panel as "Not assessed (outside MVP scope)".
 - Evidence ids must be ids returned by `get-case-context` (`E1`, `E2`, ...). Any other id is rejected.
 - Never invent numbers, countries, providers, times or root causes.
 
+## Fact-only fields (inferenceAllowed: false)
+
+Fields that say whether something happened, was activated or was reported:
+
+| Field | Annex I |
+| --- | --- |
+| bcpActivated (business continuity plan activated) | 2.9 |
+| memberStateImpactTypes (impact in other Member States) | 3.18 |
+| dataLosses (data losses) | 3.20 |
+| otherAuthoritiesReported (reported to other authorities) | 3.31 |
+| temporaryActionsDescription (temporary actions taken or planned) | 3.34 |
+
+- `verified` only when the cited evidence states the fact directly; otherwise `unknown`.
+- Never `inferred`: save-report-draft rejects it.
+- Never conclude from missing evidence. No mention of a report to the police is not `None` for 3.31;
+  no mention of the continuity plan is not `false` for 2.9. Use `unknown` and say whom to ask.
+- A `verified` fact-only field whose `note` reads as an inference ("no evidence", "not mentioned",
+  "likely", "implies", "assume", ...) is also rejected.
+
 ## missingInformation
 
 A list of strings. For every unknown field, add one entry: the field name with its Annex I number

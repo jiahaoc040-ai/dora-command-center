@@ -126,10 +126,18 @@ export interface FieldInfo {
   label: string;
   /** Annex I field number. */
   annex: string;
+  /**
+   * false for fact-only fields: whether something happened, was activated or
+   * was reported. They are verified (the evidence states it) or unknown, never
+   * inferred, and never concluded from the absence of evidence.
+   */
+  inferenceAllowed?: false;
 }
 
+export const isFactOnly = (f: { inferenceAllowed?: false }): boolean => f.inferenceAllowed === false;
+
 /** Display order, official Annex I names and numbers of the initial notification (all ten are implemented). */
-export const REPORT_FIELDS: ReadonlyArray<{ key: ReportFieldKey; label: string; annex: string }> = [
+export const REPORT_FIELDS: ReadonlyArray<FieldInfo & { key: ReportFieldKey }> = [
   { key: 'incidentReferenceCode', label: 'Incident reference code assigned by the financial entity', annex: '2.1' },
   { key: 'detectedAt', label: 'Date and time of detection of the major ICT-related incident', annex: '2.2' },
   { key: 'classifiedMajorAt', label: 'Date and time of classification of the ICT-related incident as major', annex: '2.3' },
@@ -146,7 +154,7 @@ export const REPORT_FIELDS: ReadonlyArray<{ key: ReportFieldKey; label: string; 
     label: 'Indication whether the major ICT-related incident originates from a third-party provider or another financial entity',
     annex: '2.8',
   },
-  { key: 'bcpActivated', label: 'Activation of business continuity plan, if activated', annex: '2.9' },
+  { key: 'bcpActivated', label: 'Activation of business continuity plan, if activated', annex: '2.9', inferenceAllowed: false },
   { key: 'otherInformation', label: 'Other relevant information', annex: '2.10' },
 ];
 
@@ -160,6 +168,8 @@ export interface AnnexEntry {
   /** Field type from Annex II. */
   type: string;
   key?: IntermediateFieldKey;
+  /** false: fact-only (see FieldInfo). */
+  inferenceAllowed?: false;
 }
 
 export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
@@ -170,7 +180,7 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
   { annex: '3.5', key: 'clientsAffectedPercent', label: 'Percentage of clients affected', type: 'Percentage' },
   { annex: '3.6', label: 'Number of financial counterparts affected', type: 'Numerical integer' },
   { annex: '3.7', label: 'Percentage of financial counterparts affected', type: 'Percentage' },
-  { annex: '3.8', label: 'Impact on relevant clients or financial counterparts', type: 'Boolean' },
+  { annex: '3.8', label: 'Impact on relevant clients or financial counterparts', type: 'Boolean', inferenceAllowed: false },
   { annex: '3.9', key: 'transactionsAffected', label: 'Number of affected transactions', type: 'Numerical integer' },
   { annex: '3.10', key: 'transactionsAffectedPercent', label: 'Percentage of affected transactions', type: 'Percentage' },
   { annex: '3.11', key: 'transactionsValue', label: 'Value of affected transactions', type: 'Monetary' },
@@ -179,7 +189,7 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
     label: 'Information on whether the numbers are actual or estimates, or whether there has not been any impact',
     type: 'Choice (multiple)',
   },
-  { annex: '3.13', label: 'Reputational impact', type: 'Choice (multiple)' },
+  { annex: '3.13', label: 'Reputational impact', type: 'Choice (multiple)', inferenceAllowed: false },
   { annex: '3.14', label: 'Contextual information about the reputational impact', type: 'Alphanumeric' },
   { annex: '3.15', key: 'duration', label: 'Duration of the major ICT-related incident', type: 'DD:HH:MM' },
   { annex: '3.16', key: 'serviceDowntime', label: 'Service downtime', type: 'DD:HH:MM' },
@@ -188,7 +198,7 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
     label: 'Information on whether the numbers for duration and service downtime are actual or estimates',
     type: 'Choice',
   },
-  { annex: '3.18', key: 'memberStateImpactTypes', label: 'Types of impact in the Member States', type: 'Choice (multiple)' },
+  { annex: '3.18', key: 'memberStateImpactTypes', label: 'Types of impact in the Member States', type: 'Choice (multiple)', inferenceAllowed: false },
   {
     annex: '3.19',
     key: 'memberStateImpactDescription',
@@ -200,6 +210,7 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
     key: 'dataLosses',
     label: 'Materiality thresholds for the classification criterion ‘Data losses’',
     type: 'Choice (multiple)',
+    inferenceAllowed: false,
   },
   { annex: '3.21', label: 'Description of the data losses', type: 'Alphanumeric' },
   { annex: '3.22', key: 'criticalServicesAffected', label: 'Classification criterion ‘Critical services affected’', type: 'Alphanumeric' },
@@ -210,22 +221,24 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
   { annex: '3.27', label: 'Information about affected functional areas and business processes', type: 'Alphanumeric' },
   { annex: '3.28', label: 'Affected infrastructure components supporting business processes', type: 'Choice' },
   { annex: '3.29', label: 'Information about affected infrastructure components supporting business processes', type: 'Alphanumeric' },
-  { annex: '3.30', label: 'Impact on the financial interest of clients', type: 'Choice' },
-  { annex: '3.31', key: 'otherAuthoritiesReported', label: 'Reporting to other authorities', type: 'Choice (multiple)' },
+  { annex: '3.30', label: 'Impact on the financial interest of clients', type: 'Choice', inferenceAllowed: false },
+  { annex: '3.31', key: 'otherAuthoritiesReported', label: 'Reporting to other authorities', type: 'Choice (multiple)', inferenceAllowed: false },
   { annex: '3.32', label: 'Specification of ‘other’ authorities', type: 'Alphanumeric' },
-  { annex: '3.33', label: 'Temporary actions/measures taken or planned to be taken to recover from the incident', type: 'Boolean' },
+  { annex: '3.33', label: 'Temporary actions/measures taken or planned to be taken to recover from the incident', type: 'Boolean', inferenceAllowed: false },
   {
     annex: '3.34',
     key: 'temporaryActionsDescription',
     label: 'Description of any temporary actions and measures taken or planned to be taken to recover from the incident',
     type: 'Alphanumeric',
+    inferenceAllowed: false,
   },
   { annex: '3.35', label: 'Indicators of compromise', type: 'Alphanumeric' },
 ];
 
 /** The implemented (MVP) intermediate fields, in Annex I order. */
-export const INTERMEDIATE_FIELDS: ReadonlyArray<{ key: IntermediateFieldKey; label: string; annex: string }> =
-  INTERMEDIATE_ANNEX.flatMap((e) => (e.key ? [{ key: e.key, label: e.label, annex: e.annex }] : []));
+export const INTERMEDIATE_FIELDS: ReadonlyArray<FieldInfo & { key: IntermediateFieldKey }> = INTERMEDIATE_ANNEX.flatMap((e) =>
+  e.key ? [{ key: e.key, label: e.label, annex: e.annex, ...(e.inferenceAllowed === false ? { inferenceAllowed: false as const } : {}) }] : [],
+);
 
 /** 2.7 Discovery of the major ICT-related incident: Annex II choices, verbatim. */
 export const DISCOVERY_CHOICES = [
@@ -286,3 +299,55 @@ export const fieldOf = (body: ReportBody, key: string): ReportField<unknown> =>
 
 /** Report fields stored as ISO timestamps (shown formatted). */
 export const TIME_FIELD_KEYS: ReadonlySet<string> = new Set(['detectedAt', 'classifiedMajorAt', 'occurredAt', 'recoveredAt']);
+
+// ---------------------------------------------------------------------------
+// Backend-set fields and version labels (display only)
+// ---------------------------------------------------------------------------
+
+/** Initial notification fields the backend sets from the regulatory case (2.1, 2.2, 2.3, 2.5). */
+export const INITIAL_BACKEND_FIELDS = [
+  'incidentReferenceCode',
+  'detectedAt',
+  'classifiedMajorAt',
+  'classificationCriteria',
+] as const satisfies ReadonlyArray<ReportFieldKey>;
+
+/** Intermediate report fields the backend sets: 3.1 from the initial submission, 3.15 computed. */
+export const INTERMEDIATE_BACKEND_FIELD_KEYS = ['competentAuthorityReference', 'duration'] as const satisfies ReadonlyArray<IntermediateFieldKey>;
+
+/** versionId -> kind of every report version of a case. */
+export type VersionKinds = Readonly<Record<string, ReportKind>>;
+
+const versionNumber = (versionId: string): number => Number(/^v(\d+)$/.exec(versionId)?.[1] ?? NaN);
+
+/**
+ * The version's number among the versions of its own kind (v1, v2... per kind).
+ * The stored versionId (one counter per case) and the hashes are unchanged.
+ */
+export function kindVersionNumber(versionId: string, kind: ReportKind, kinds: VersionKinds): number {
+  const all = { ...kinds, [versionId]: kind };
+  const n = versionNumber(versionId);
+  return Object.entries(all).filter(([id, k]) => k === kind && versionNumber(id) <= n).length;
+}
+
+/** "Initial notification v2", "Intermediate report v1". */
+export function versionLabel(v: { versionId: string; kind: ReportKind }, kinds: VersionKinds): string {
+  const label = REPORT_KIND_LABEL[v.kind];
+  return `${label[0].toUpperCase()}${label.slice(1)} v${kindVersionNumber(v.versionId, v.kind, kinds)}`;
+}
+
+/**
+ * Where a backend-set field comes from, shown instead of evidence ids; null for
+ * fields the agent fills. 3.1 cites the submission record ("submission:v2").
+ */
+export function backendSourceText(kind: ReportKind, key: string, field: ReportField<unknown>, kinds: VersionKinds): string | null {
+  if (kind === 'initial') {
+    return (INITIAL_BACKEND_FIELDS as ReadonlyArray<string>).includes(key) ? 'Source: regulatory case record' : null;
+  }
+  if (key === 'duration') return 'Computed: recovery − occurrence';
+  if (key === 'competentAuthorityReference') {
+    const submitted = field.evidenceIds.map((id) => /^submission:(v\d+)$/.exec(id)?.[1]).find(Boolean);
+    return submitted ? `Source: submission v${kindVersionNumber(submitted, 'initial', kinds)}` : 'Source: submission record';
+  }
+  return null;
+}

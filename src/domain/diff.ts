@@ -112,10 +112,14 @@ export function approvedChain(versions: ReportVersion[]): ApprovedChain {
  * prevHash does not match is marked ✗. A version recorded as submitted is
  * followed by "→ submitted (ref {regulatorReference})".
  */
-export function chainSummary(chain: ApprovedChain, submissions: Array<Pick<Submission, 'versionId' | 'regulatorReference'>> = []): string {
+export function chainSummary(
+  chain: ApprovedChain,
+  submissions: Array<Pick<Submission, 'versionId' | 'regulatorReference'>> = [],
+  labelOf: (versionId: string) => string = (id) => id,
+): string {
   if (chain.links.length === 0) return 'Approved chain: no approved version yet';
   const parts = chain.links.map((l) => {
-    const link = `${l.versionId} (${shortHash(l.hash)})${l.linked ? '' : ' ✗'}`;
+    const link = `${labelOf(l.versionId)} (${shortHash(l.hash)})${l.linked ? '' : ' ✗'}`;
     const sub = submissions.find((x) => x.versionId === l.versionId);
     return sub ? `${link} → submitted (ref ${sub.regulatorReference})` : link;
   });

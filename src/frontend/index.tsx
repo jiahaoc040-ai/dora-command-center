@@ -29,6 +29,7 @@ import { basisLabel, deadlineState, formatOverdue, formatRemaining, type Deadlin
 import {
   caseDeadlines,
   deadlineFor,
+  defaultSubmissionTime,
   draftKind,
   firstSubmission,
   isSubmittedLate,
@@ -43,16 +44,20 @@ import {
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
 import {
+  backendSourceText,
   fieldOf,
   INTERMEDIATE_ANNEX,
   isCountryCodeList,
+  isFactOnly,
   NOT_IN_MVP_TEXT,
   REPORT_FIELDS,
   REPORT_KIND_LABEL,
   statusCounts,
   TIME_FIELD_KEYS,
   valueWithSpecification,
+  versionLabel,
   type ReportKind,
+  type VersionKinds,
 } from '../domain/reportFields';
 import { EDIT_PERMISSION_MESSAGE, FOUR_EYES_MESSAGE, LATE_REASON_MIN } from '../domain/approval';
 import {
@@ -89,11 +94,17 @@ import type {
   VerifyResult,
 } from '../shared/types';
 
-/** Entity time zone and accountId -> name, from getPanelData. */
-const Display = createContext<{ timeZone: string; people: Record<string, string> }>({
+/** Entity time zone, accountId -> name and versionId -> kind, from getPanelData. */
+const Display = createContext<{ timeZone: string; people: Record<string, string>; versionKinds: VersionKinds }>({
   timeZone: DEFAULT_TIME_ZONE,
   people: {},
+  versionKinds: {},
 });
+/** "Intermediate report v1": numbered per kind; the stored versionId is unchanged. */
+const useVersionLabel = () => {
+  const { versionKinds } = useContext(Display);
+  return (v: { versionId: string; kind: ReportKind }) => versionLabel(v, versionKinds);
+};
 /** "2026-12-10 09:40 UTC (10:40 CET)" */
 const useFmt = () => {
   const { timeZone } = useContext(Display);
@@ -702,32 +713,46 @@ const REPORT_STATUS_APPEARANCE: Record<HistoryStatus, 'inprogress' | 'success' |
  * information. Intermediate reports list every Annex I field 3.1-3.35; those
  * outside the MVP are shown as not assessed.
  */
+const FactOnly = () => <Lozenge>fact-only</Lozenge>;
+
 const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evidence[] }) => {
   const fmt = useFmt();
-  const entries: ReadonlyArray<{ key?: string; label: string; annex: string }> =
+  const { versionKinds } = useContext(Display);
+  const entries: ReadonlyArray<{ key?: string; label: string; annex: string; inferenceAllowed?: false }> =
     report.kind === 'intermediate' ? INTERMEDIATE_ANNEX : REPORT_FIELDS;
   return (
   <Stack space="space.150">
-    {entries.map(({ key, label, annex }) => {
+    {entries.map((entry) => {
+      const { key, label, annex } = entry;
       if (!key) {
         return (
           <Stack key={annex} space="space.050">
-            <Strong>
-              {annex} {label}
-            </Strong>
+            <Inline space="space.100" alignBlock="center">
+              <Strong>
+                {annex} {label}
+              </Strong>
+              {isFactOnly(entry) ? <FactOnly /> : null}
+            </Inline>
             <Text>{NOT_IN_MVP_TEXT}</Text>
           </Stack>
         );
       }
       const field = fieldOf(report.body, key);
+      // Backend-set fields show where the value comes from instead of evidence ids.
+      const source = backendSourceText(report.kind, key, field, versionKinds);
       return (
         <Stack key={key} space="space.050">
           <Inline space="space.100" alignBlock="center">
             <Strong>
               {annex} {label}
             </Strong>
+            {isFactOnly(entry) ? <FactOnly /> : null}
             <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
-            {field.evidenceIds.length > 0 ? <EvidenceRefs ids={field.evidenceIds} evidence={evidence} /> : null}
+            {source ? (
+              <Text>{source}</Text>
+            ) : field.evidenceIds.length > 0 ? (
+              <EvidenceRefs ids={field.evidenceIds} evidence={evidence} />
+            ) : null}
           </Inline>
           <Text>{fieldValueText(key, valueWithSpecification(field) as ReportField<unknown>['value'], fmt)}</Text>
           {field.status === 'inferred' && field.note ? <Text>Inference: {field.note}</Text> : null}
@@ -797,8 +822,10 @@ const SubmitForm = ({
   const [reference, setReference] = useState('');
   const [referenceTouched, setReferenceTouched] = useState(false);
   const referenceMissing = reference.trim() === '';
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [time, setTime] = useState(() => new Date().toISOString().slice(11, 16));
+  // Initial values: max(now, approvedAt) rounded up to the minute (never before the approval).
+  const [defaultAt] = useState(() => defaultSubmissionTime(new Date(), report.approvedAt).toISOString());
+  const [date, setDate] = useState(defaultAt.slice(0, 10));
+  const [time, setTime] = useState(defaultAt.slice(11, 16));
   const submittedAt = utcFromDateAndTime(date, time);
   // Same rule as the resolver: first submission after the deadline without an approval reason.
   const needsReason =
@@ -914,6 +941,7 @@ const Certificate = ({
 }) => {
   const fmt = useFmt();
   const name = useName();
+  const label = useVersionLabel();
   const submission = submissionFor(submissions, report.versionId);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<VerifyResult | null>(null);
@@ -930,7 +958,7 @@ const Certificate = ({
   };
 
   return (
-    <SectionMessage appearance="success" title={`Certificate: ${REPORT_KIND_LABEL[report.kind]} ${report.versionId}`}>
+    <SectionMessage appearance="success" title={`Certificate: ${label(report)}`}>
       <Stack space="space.100">
         <Text>
           Approved by <Strong>{name(report.approvedBy)}</Strong> at {fmt(report.approvedAt)}
@@ -1128,6 +1156,7 @@ const ReportSection = ({
 }) => {
   const fmt = useFmt();
   const name = useName();
+  const label = useVersionLabel();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
@@ -1187,7 +1216,7 @@ const ReportSection = ({
         <Stack space="space.150">
           <Inline space="space.100" alignBlock="center">
             <Strong>
-              {REPORT_KIND_LABEL[report.kind].replace(/^./, (c) => c.toUpperCase())} {report.versionId}
+              {label(report)}
             </Strong>
             <Lozenge appearance={REPORT_STATUS_APPEARANCE[report.status]}>{report.status}</Lozenge>
           </Inline>
@@ -1294,22 +1323,32 @@ const ValueChange = ({ from, to }: { from: string; to: string }) =>
 
 type ComparePair = { from: string; to: string };
 
-const CompareSelect = ({ ids, pair, setPair }: { ids: string[]; pair: ComparePair; setPair: (p: ComparePair) => void }) => {
-  const options = ids.map((id) => ({ label: id, value: id }));
+const CompareSelect = ({
+  ids,
+  pair,
+  setPair,
+  labelOf,
+}: {
+  ids: string[];
+  pair: ComparePair;
+  setPair: (p: ComparePair) => void;
+  labelOf: (versionId: string) => string;
+}) => {
+  const options = ids.map((id) => ({ label: labelOf(id), value: id }));
   return (
     <Inline space="space.100" alignBlock="center">
       <Strong>Compare</Strong>
       <Select
         id="compare-from"
         options={options}
-        value={{ label: pair.from, value: pair.from }}
+        value={{ label: labelOf(pair.from), value: pair.from }}
         onChange={(o: { value?: string } | null) => o?.value && setPair({ ...pair, from: o.value })}
       />
       <Text>→</Text>
       <Select
         id="compare-to"
         options={options}
-        value={{ label: pair.to, value: pair.to }}
+        value={{ label: labelOf(pair.to), value: pair.to }}
         onChange={(o: { value?: string } | null) => o?.value && setPair({ ...pair, to: o.value })}
       />
     </Inline>
@@ -1319,6 +1358,8 @@ const CompareSelect = ({ ids, pair, setPair }: { ids: string[]; pair: ComparePai
 /** Compare: fields that changed between two versions of the same kind (value, status, evidence ids). */
 const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
   const fmt = useFmt();
+  const kinds: VersionKinds = Object.fromEntries(versions.map((v) => [v.versionId, v.kind]));
+  const labelOf = (id: string) => (kinds[id] ? versionLabel({ versionId: id, kind: kinds[id] }, kinds) : id);
   const ids = versions.map((v) => v.versionId);
   const [pair, setPair] = useState(() => defaultComparePair(versions));
   if (!pair) return null;
@@ -1328,9 +1369,9 @@ const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
   if (changes === null) {
     return (
       <Stack space="space.100">
-        <CompareSelect ids={ids} pair={pair} setPair={setPair} />
+        <CompareSelect ids={ids} pair={pair} setPair={setPair} labelOf={labelOf} />
         <Text>
-          {pair.from} and {pair.to} are different report types ({from?.kind} / {to?.kind}) and are not compared field by field.
+          {labelOf(pair.from)} and {labelOf(pair.to)} are different report types and are not compared field by field.
         </Text>
       </Stack>
     );
@@ -1339,7 +1380,7 @@ const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
 
   return (
     <Stack space="space.100">
-      <CompareSelect ids={ids} pair={pair} setPair={setPair} />
+      <CompareSelect ids={ids} pair={pair} setPair={setPair} labelOf={labelOf} />
       {changes.length === 0 ? <Text>No field changes</Text> : null}
       {changes.map((c) => (
         <Stack key={c.key} space="space.025">
@@ -1381,6 +1422,7 @@ const VersionHistory = ({
 }) => {
   const fmt = useFmt();
   const name = useName();
+  const { versionKinds } = useContext(Display);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<HistoryResult | null>(null);
@@ -1407,6 +1449,9 @@ const VersionHistory = ({
   }
   const who = (id: string | undefined) => (id && history?.ok ? (history.people[id] ?? name(id)) : name(id));
   const chain = history?.ok ? approvedChain(history.value) : null;
+  const kinds: VersionKinds = history?.ok ? { ...versionKinds, ...Object.fromEntries(history.value.map((v) => [v.versionId, v.kind])) } : versionKinds;
+  const historyLabel = (v: ReportVersion) => versionLabel(v, kinds);
+  const labelOf = (versionId: string) => (kinds[versionId] ? versionLabel({ versionId, kind: kinds[versionId] }, kinds) : versionId);
 
   return (
     <Stack space="space.150">
@@ -1419,7 +1464,7 @@ const VersionHistory = ({
       </Inline>
       {history && !history.ok ? <Text>Could not load the history: {history.error}</Text> : null}
       {chain ? (
-        <Text color={chain.broken ? 'color.text.danger' : undefined}>{chainSummary(chain, submissions)}</Text>
+        <Text color={chain.broken ? 'color.text.danger' : undefined}>{chainSummary(chain, submissions, labelOf)}</Text>
       ) : null}
       {history?.ok
         ? [...history.value].reverse().map((v) => {
@@ -1428,8 +1473,8 @@ const VersionHistory = ({
             return (
             <Stack key={v.versionId} space="space.025">
               <Inline space="space.100" alignBlock="center">
-                <Strong>{v.versionId}</Strong>
-                <Text>{v.kind}</Text>
+                <Strong>{historyLabel(v)}</Strong>
+                <Text>(version id {v.versionId})</Text>
                 <Lozenge appearance={REPORT_STATUS_APPEARANCE[status]}>{status}</Lozenge>
                 <Text>
                   {v.draftedBy === 'rovo-agent'
@@ -1507,6 +1552,12 @@ const App = () => {
   if (!data) return <Spinner label="Loading incident" />;
 
   const { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone, people } = data;
+  // Kinds read with the panel, plus versions saved since (a Rovo draft after Reload, a skeleton).
+  const versionKinds: VersionKinds = {
+    ...data.versionKinds,
+    ...(report.ok && report.value ? { [report.value.versionId]: report.value.kind } : {}),
+    ...(approvedReport.ok && approvedReport.value ? { [approvedReport.value.versionId]: approvedReport.value.kind } : {}),
+  };
   const classified = regulatoryCase.ok && panelState(regulatoryCase.value) === 'classified';
   const deadlines = regulatoryCase.ok && regulatoryCase.value ? caseDeadlines(regulatoryCase.value) : null;
   // Same rule as the resolver (isLateSubmission): only the first approval of a report kind can be late,
@@ -1526,7 +1577,7 @@ const App = () => {
   const addPeople = (prev: PanelData, more?: Record<string, string>): PanelData =>
     more ? { ...prev, people: { ...prev.people, ...more } } : prev;
   return (
-    <Display.Provider value={{ timeZone, people }}>
+    <Display.Provider value={{ timeZone, people, versionKinds }}>
     <Stack space="space.200">
       <Heading size="small">Incident</Heading>
       {incident.ok ? (

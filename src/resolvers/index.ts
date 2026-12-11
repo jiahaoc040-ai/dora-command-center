@@ -41,6 +41,7 @@ import {
   getLatestReport,
   getRegulatoryCase,
   getReportVersion,
+  getVersionKinds,
   previousApproved,
   putReportVersion,
   saveReportVersion,
@@ -56,7 +57,7 @@ import {
 import { approveVersion, createSubmission, verifyVersion } from '../domain/certificate';
 import { caseDeadlines, checkSubmission, deadlineFor, draftKind, firstSubmission, submissionFor } from '../domain/submission';
 import { formatDualIso, resolveTimeZone, TIME_ZONE_ENV } from '../domain/time';
-import { REPORT_KIND_LABEL, type ReportVersion } from '../domain/reportFields';
+import { versionLabel, type ReportVersion } from '../domain/reportFields';
 import {
   DEMO_CLASSIFICATION,
   demoPages,
@@ -346,6 +347,7 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
       approvedReport: { ok: false, error },
       timeZone: entityTimeZone(),
       people: {},
+      versionKinds: {},
     };
   }
   // Independent sections: one failure must not hide the others.
@@ -359,7 +361,7 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
     getEvidence(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
   ]);
   const unavailable = { ok: false as const, error: 'Regulatory case unavailable' };
-  const [report, approvedReport] = regulatoryCase.ok
+  const [report, approvedReport, versionKinds] = regulatoryCase.ok
     ? await Promise.all([
         getLatestReport(issueKey, regulatoryCase.value).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
         regulatoryCase.value
@@ -368,15 +370,17 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
               (e: unknown) => ({ ok: false as const, error: String(e) }),
             )
           : Promise.resolve({ ok: true as const, value: null }),
+        // Display only: a failure leaves the plain version ids.
+        getVersionKinds(issueKey, regulatoryCase.value).catch(() => ({})),
       ])
-    : [unavailable, unavailable];
+    : [unavailable, unavailable, {}];
   const people = await displayNames([
     regulatoryCase.ok ? regulatoryCase.value?.classification?.decidedBy : undefined,
     ...(regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []).map((s) => s.submittedBy) : []),
     ...reportPeople(report.ok ? report.value : null),
     ...reportPeople(approvedReport.ok ? approvedReport.value : null),
   ]);
-  return { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone: entityTimeZone(), people };
+  return { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone: entityTimeZone(), people, versionKinds };
 });
 
 /** Latest report only, for the panel's reload after Rovo saved a draft. */
@@ -673,7 +677,7 @@ resolver.define('approveReport', async ({ payload, context }): Promise<ApproveRe
 
     const name = (await fetchDisplayName(approverId!)) ?? approverId!;
     const text =
-      `DORA ${REPORT_KIND_LABEL[approved.kind]} ${approved.versionId} approved by ${name} at ` +
+      `DORA ${versionLabel(approved, await getVersionKinds(issueKey, regulatoryCase))} (version id ${approved.versionId}) approved by ${name} at ` +
       `${formatDualIso(approved.approvedAt, entityTimeZone())}. SHA-256: ${approved.hash}`;
     const comment = await addIssueComment(issueKey, text).catch((e: unknown) => ({
       ok: false as const,
@@ -759,7 +763,7 @@ resolver.define('submitReport', async ({ payload, context }): Promise<SubmitResu
 
     const name = (await fetchDisplayName(submission.submittedBy)) ?? submission.submittedBy;
     const text =
-      `DORA ${REPORT_KIND_LABEL[version.kind]} ${submission.versionId} submitted to the regulator by ${name} at ` +
+      `DORA ${versionLabel(version, await getVersionKinds(issueKey, updated))} (version id ${submission.versionId}) submitted to the regulator by ${name} at ` +
       `${formatDualIso(submission.submittedAt, entityTimeZone())}. Reference: ${submission.regulatorReference}. ` +
       `Submission hash: ${submission.submissionHash}`;
     const comment = await addIssueComment(issueKey, text).catch((e: unknown) => ({

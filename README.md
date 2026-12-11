@@ -120,8 +120,9 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 
 - **Mark as submitted** on the certificate of the newest approved version (checked per report
   kind): regulator reference (required on both panel and resolver; blank or whitespace is refused,
-  at most 200 characters) and submission time (UTC, default now; not before
-  approvedAt, not after now + 5 minutes). No four-eyes rule (approval applied it). When the first
+  at most 200 characters) and submission time (UTC; default the later of now and approvedAt,
+  rounded up to the next whole minute; not before approvedAt at minute precision, so the approval
+  minute itself is accepted; not after now + 5 minutes). No four-eyes rule (approval applied it). When the first
   submission of a kind is after that kind's deadline and the approval recorded no late reason, a "Reason for
   late submission" (at least 20 characters) is required, stored on the submission and included in
   its hash; a reason given at approval is reused. Stored on the case (`case.submissions`) as
@@ -154,7 +155,9 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 
 - Can only be drafted once the initial notification is recorded as submitted (Rovo:
   `INITIAL_NOT_SUBMITTED`). Same `ReportField { value, evidenceIds, status, note }`, validation
-  rules, versions (shared v1, v2... numbering), four-eyes approval, submission and hash chain as
+  rules, versions (one stored v1, v2... counter per case; the panel, Jira comments and Rovo number
+  them per kind, e.g. "Intermediate report v1 (version id v3)", display only, hashes unchanged),
+  four-eyes approval, submission and hash chain as
   the initial notification (`src/domain/intermediateReport.ts`, shared rules in
   `src/domain/reportRules.ts`).
 - Backend fields, overwriting whatever the model sends:
@@ -214,6 +217,17 @@ names. New drafts follow Annex II for 2.6 (an array of ISO 3166-1 alpha-2 codes,
 full list in `src/domain/iso3166.ts`, shown "DE, FR, NL") and 2.7 (one value of the Annex II list;
 `other` needs `otherSpecification`, shown "other: …"). Versions saved before keep their stored text:
 they are shown as stored and their approval hashes do not change.
+
+Fact-only fields (`inferenceAllowed: false` in `src/domain/reportFields.ts`): fields that say
+whether something happened, was activated or was reported, per the Annex II descriptions. In the
+MVP: 2.9, 3.18, 3.20, 3.31, 3.34; outside the MVP, marked in the panel only: 3.8, 3.13, 3.30, 3.33.
+2.8 (originates from a third party) stays inferable: a positive inference from the evidence (e.g.
+an internal configuration change) is accepted. save-report-draft rejects a fact-only field with
+status `inferred`, and a `verified` one whose note reads as an inference (`INFERENCE_NOTE` in
+`src/domain/reportRules.ts`: "no evidence", "not mentioned", "likely", "implies", ...). The panel
+marks them `fact-only`. Backend-set fields show their source instead of evidence ids: "Source:
+regulatory case record" (2.1, 2.2, 2.3, 2.5), "Source: submission v{n}" (3.1), "Computed:
+recovery − occurrence" (3.15).
 
 ### Rovo: DORA Reporting Officer
 
