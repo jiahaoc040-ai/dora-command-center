@@ -1864,16 +1864,17 @@ const App = () => {
     <Stack space="space.200">
       <Heading size="small">Incident</Heading>
       {incident.ok ? (
-        <Stack space="space.050">
-          <Text>
-            <Strong>{incident.value.key}</Strong> {incident.value.summary}
-          </Text>
-          <Text>Priority: {incident.value.priority ?? 'none'}</Text>
-          <Inline space="space.050" alignBlock="center">
-            <Text>Created:</Text>
-            <Timestamp value={incident.value.created} />
+        regulatoryCase.ok && regulatoryCase.value ? (
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Strong>{regulatoryCase.value.entityIncidentCode}</Strong>
+            <Text>
+              {regulatoryCase.value.entity.name} ({regulatoryCase.value.entity.type.replace(/-/g, ' ')})
+            </Text>
+            <Timestamp value={regulatoryCase.value.awarenessAt} />
           </Inline>
-        </Stack>
+        ) : (
+          <Text>No regulatory case opened yet.</Text>
+        )
       ) : (
         <ErrorBox title="Could not read the issue" error={incident.error} />
       )}
