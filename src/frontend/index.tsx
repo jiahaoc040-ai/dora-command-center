@@ -86,7 +86,6 @@ import {
   isLongChange,
   preview,
   shortHash,
-  type HistoryStatus,
 } from '../domain/diff';
 import { DEFAULT_TIME_ZONE, formatDualIso, formatDualTime, utcFromDateAndTime } from '../domain/time';
 import type {
@@ -210,9 +209,9 @@ const DeadlineRow = ({
         {name}
         <Text>{fmt(deadline)}</Text>
         {state.kind === 'submitted' ? (
-          <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Submitted late' : 'Submitted'}</Lozenge>
+          <VersionStatus status={state.late ? 'submitted-late' : 'submitted'} />
         ) : state.kind === 'approved' ? (
-          <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Approved late' : 'Approved'}</Lozenge>
+          <VersionStatus status="approved" />
         ) : state.kind === 'overdue' ? (
           <Lozenge appearance="removed" isBold>
             {formatOverdue(state.overdueMs)}
@@ -836,12 +835,19 @@ const EvidenceRefs = ({ ids, evidence }: { ids: string[]; evidence: Evidence[] }
   </Inline>
 );
 
-const REPORT_STATUS_APPEARANCE: Record<HistoryStatus, 'inprogress' | 'success' | 'moved' | 'default' | 'new'> = {
-  draft: 'inprogress',
-  approved: 'success',
-  'changes-requested': 'moved',
-  superseded: 'default',
-  submitted: 'new',
+const VERSION_STATUS_UI: Record<string, { text: string; appearance: 'default' | 'moved' | 'inprogress' | 'success' | 'removed' }> = {
+  draft: { text: 'Draft', appearance: 'default' },
+  'changes-requested': { text: 'Changes requested', appearance: 'moved' },
+  superseded: { text: 'Superseded', appearance: 'default' },
+  approved: { text: 'Approved', appearance: 'inprogress' },
+  submitted: { text: 'Submitted', appearance: 'success' },
+  'submitted-late': { text: 'Submitted late', appearance: 'removed' },
+};
+
+/** Shared version-status lozenge. Unknown backend values keep their raw text. */
+const VersionStatus = ({ status }: { status: string }) => {
+  const mapped = VERSION_STATUS_UI[status] ?? { text: status, appearance: 'default' as const };
+  return <Lozenge appearance={mapped.appearance}>{mapped.text}</Lozenge>;
 };
 
 /**
@@ -959,7 +965,7 @@ const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submissi
     <Stack space="space.050">
       <Inline space="space.100" alignBlock="center">
         <Strong>Submission</Strong>
-        <Lozenge appearance={late ? 'moved' : 'new'}>{late ? 'Submitted late' : 'Submitted'}</Lozenge>
+        <VersionStatus status={late ? 'submitted-late' : 'submitted'} />
       </Inline>
       <Text>
         Submitted to the regulator by <Strong>{name(submission.submittedBy)}</Strong> at {fmt(submission.submittedAt)}.
@@ -1360,6 +1366,12 @@ const ReportSection = ({
     report?.draftedBy === 'rovo-agent'
       ? `Rovo agent, requested by ${name(report.requestedBy ?? report.createdBy)}`
       : `skeleton generator, triggered by ${name(report?.createdBy)}`;
+  const reportSubmission = report ? submissionFor(submissions, report.versionId) : null;
+  const reportStatus = reportSubmission
+    ? isSubmittedLate(reportSubmission, submissions, deadlines)
+      ? 'submitted-late'
+      : 'submitted'
+    : report?.status;
 
   return (
     <Stack space="space.150">
@@ -1390,7 +1402,7 @@ const ReportSection = ({
             <Strong>
               {label(report)}
             </Strong>
-            <Lozenge appearance={REPORT_STATUS_APPEARANCE[report.status]}>{report.status}</Lozenge>
+            {reportStatus ? <VersionStatus status={reportStatus} /> : null}
           </Inline>
           <Text>
             Drafted by {drafter} at {fmt(report.createdAt)}
@@ -1647,7 +1659,13 @@ const VersionHistory = ({
               <Inline space="space.100" alignBlock="center">
                 <Strong>{historyLabel(v)}</Strong>
                 <Text>(version id {v.versionId})</Text>
-                <Lozenge appearance={REPORT_STATUS_APPEARANCE[status]}>{status}</Lozenge>
+                <VersionStatus
+                  status={
+                    sub && isSubmittedLate(sub, submissions, deadlines)
+                      ? 'submitted-late'
+                      : status
+                  }
+                />
                 <Text>
                   {v.draftedBy === 'rovo-agent'
                     ? `Rovo, requested by ${who(v.requestedBy ?? v.createdBy)}`
@@ -1673,10 +1691,7 @@ const VersionHistory = ({
                 </Text>
               ) : null}
               {sub && isSubmittedLate(sub, submissions, deadlines) ? (
-                <Inline space="space.050" alignBlock="center">
-                  <Lozenge appearance="moved">Submitted late</Lozenge>
-                  <Text>{lateReasonText(sub, v.lateSubmissionReason)}</Text>
-                </Inline>
+                <Text>{lateReasonText(sub, v.lateSubmissionReason)}</Text>
               ) : null}
             </Stack>
             );
