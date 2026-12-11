@@ -15,8 +15,9 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
      A deadline that has passed while its report is not approved shows a red
      "Overdue by Xh Ym"; an approved report shows "Approved" or "Approved late".
 - **Load NovaBank demo scenario** (no-case state; one demo per project, KVS `demo:{projectKey}`):
-  creates in the current project the NBOPS-1 incident (type Incident matched on `untranslatedName`,
-  then `name`, so a translated UI such as 事件 still finds it; else the first non-subtask type; priority Highest from `GET /rest/api/3/priority`, and if the priority field is not on the
+  creates in the current project the NBOPS-1 incident (issue type: names are compared without a
+  leading "[System] ", trimmed and lower-cased, `untranslatedName` before `name`; Incident, then
+  Security incident, then Task, never any other type such as Post-incident review; priority Highest from `GET /rest/api/3/priority`, and if the priority field is not on the
   create screen the incident is created again without it, with a warning), PAY-1/2/3 linked with
   "Relates" (their "NBOPS-1" is replaced with the new incident key by `PUT /rest/api/3/issue/{key}`;
   a failure is a warning; PAY-1 and PAY-2 moved to a Done-category status when the
@@ -98,6 +99,9 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   match the previous approved hash; recomputing hashes stays with Verify integrity). **Compare**
   two versions (default: previous vs latest) field by field over 2.1-2.10: value changes, status
   changes and evidence ids added / removed, changed fields only ("No field changes" otherwise).
+  When either value is over 200 characters it is shown as Before / After blocks of 160
+  characters with Show full. A draft followed by a newer version is shown as "superseded"
+  (display only; the stored status is unchanged).
   Pure logic in `src/domain/diff.ts`.
 
 ### Rovo: DORA Reporting Officer

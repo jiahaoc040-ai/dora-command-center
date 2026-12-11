@@ -28,7 +28,17 @@ import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
 import { REPORT_FIELDS, statusCounts } from '../domain/reportFields';
 import { FOUR_EYES_MESSAGE, LATE_REASON_MIN } from '../domain/approval';
-import { approvedChain, chainSummary, defaultComparePair, diffReports, shortHash } from '../domain/diff';
+import {
+  approvedChain,
+  chainSummary,
+  defaultComparePair,
+  diffReports,
+  historyStatus,
+  isLongChange,
+  preview,
+  shortHash,
+  type HistoryStatus,
+} from '../domain/diff';
 import { DEFAULT_TIME_ZONE, formatDualIso, formatDualTime, utcFromDateAndTime } from '../domain/time';
 import type {
   CaseResult,
@@ -637,10 +647,12 @@ const EvidenceRefs = ({ ids, evidence }: { ids: string[]; evidence: Evidence[] }
   </Inline>
 );
 
-const REPORT_STATUS_APPEARANCE: Record<ReportVersion['status'], 'inprogress' | 'success' | 'moved'> = {
+const REPORT_STATUS_APPEARANCE: Record<HistoryStatus, 'inprogress' | 'success' | 'moved' | 'default' | 'new'> = {
   draft: 'inprogress',
   approved: 'success',
   'changes-requested': 'moved',
+  superseded: 'default',
+  submitted: 'new',
 };
 
 /** Annex I fields with status, cited evidence and inference notes, then missing information. */
@@ -968,6 +980,36 @@ const ReportSection = ({
   );
 };
 
+/** A long value: the first characters with Show full / Show less. */
+const LongValue = ({ title, text }: { title: string; text: string }) => {
+  const [full, setFull] = useState(false);
+  const p = preview(text);
+  return (
+    <Stack space="space.025">
+      <Strong>{title}</Strong>
+      <Text>{full ? text : p.text}</Text>
+      {p.truncated ? (
+        <Button appearance="subtle" spacing="compact" onClick={() => setFull(!full)}>
+          {full ? 'Show less' : 'Show full'}
+        </Button>
+      ) : null}
+    </Stack>
+  );
+};
+
+/** Value change: "old → new" on one line, or Before / After blocks when either side is long. */
+const ValueChange = ({ from, to }: { from: string; to: string }) =>
+  isLongChange(from, to) ? (
+    <Stack space="space.050">
+      <LongValue title="Before" text={from} />
+      <LongValue title="After" text={to} />
+    </Stack>
+  ) : (
+    <Text>
+      Value: {from} → {to}
+    </Text>
+  );
+
 /** Compare: fields 2.1-2.10 that changed between two versions (value, status, evidence ids). */
 const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
   const fmt = useFmt();
@@ -1004,11 +1046,7 @@ const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
           <Strong>
             {c.annex} {c.label}
           </Strong>
-          {c.value ? (
-            <Text>
-              Value: {valueText(c.key, c.value.from)} → {valueText(c.key, c.value.to)}
-            </Text>
-          ) : null}
+          {c.value ? <ValueChange from={valueText(c.key, c.value.from)} to={valueText(c.key, c.value.to)} /> : null}
           {c.status ? (
             <Inline space="space.050" alignBlock="center">
               <Text>Status:</Text>
@@ -1076,12 +1114,14 @@ const VersionHistory = ({ count }: { count: number }) => {
         <Text color={chain.broken ? 'color.text.danger' : undefined}>{chainSummary(chain)}</Text>
       ) : null}
       {history?.ok
-        ? [...history.value].reverse().map((v) => (
+        ? [...history.value].reverse().map((v) => {
+            const status = historyStatus(v, history.value.at(-1)?.versionId);
+            return (
             <Stack key={v.versionId} space="space.025">
               <Inline space="space.100" alignBlock="center">
                 <Strong>{v.versionId}</Strong>
                 <Text>{v.kind}</Text>
-                <Lozenge appearance={REPORT_STATUS_APPEARANCE[v.status]}>{v.status}</Lozenge>
+                <Lozenge appearance={REPORT_STATUS_APPEARANCE[status]}>{status}</Lozenge>
                 <Text>
                   {v.draftedBy === 'rovo-agent'
                     ? `Rovo, requested by ${who(v.requestedBy ?? v.createdBy)}`
@@ -1101,7 +1141,8 @@ const VersionHistory = ({ count }: { count: number }) => {
                 </Text>
               ) : null}
             </Stack>
-          ))
+            );
+          })
         : null}
       {history?.ok && history.value.length > 1 ? <VersionCompare versions={history.value} /> : null}
     </Stack>

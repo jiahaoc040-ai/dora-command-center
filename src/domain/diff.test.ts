@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { approvedChain, chainSummary, defaultComparePair, diffReports, sameValue, shortHash } from './diff';
+import {
+  approvedChain,
+  chainSummary,
+  defaultComparePair,
+  diffReports,
+  historyStatus,
+  isLongChange,
+  preview,
+  sameValue,
+  shortHash,
+} from './diff';
 import type { InitialNotification, ReportVersion } from './reportFields';
 
 const unknown = { value: null, evidenceIds: [], status: 'unknown' as const };
@@ -127,5 +137,34 @@ describe('approvedChain', () => {
   it('shortHash is 12 characters', () => {
     expect(shortHash('ca320e75fb4a0011223344')).toBe('ca320e75fb4a');
     expect(shortHash(null)).toBe('—');
+  });
+});
+
+describe('long values', () => {
+  it('a change is long when either side is over 200 characters', () => {
+    expect(isLongChange('a'.repeat(200), 'b')).toBe(false);
+    expect(isLongChange('a'.repeat(201), 'b')).toBe(true);
+    expect(isLongChange('b', 'a'.repeat(201))).toBe(true);
+    // characters, not UTF-16 units
+    expect(isLongChange('事'.repeat(200), '')).toBe(false);
+  });
+
+  it('preview keeps the first 160 characters and adds …', () => {
+    expect(preview('x'.repeat(160))).toEqual({ text: 'x'.repeat(160), truncated: false });
+    expect(preview('x'.repeat(161))).toEqual({ text: `${'x'.repeat(160)}…`, truncated: true });
+    expect(preview('😀'.repeat(170)).text).toBe(`${'😀'.repeat(160)}…`);
+  });
+});
+
+describe('historyStatus', () => {
+  const draft = version('v1', { status: 'draft' });
+  it('a draft followed by a newer version is superseded; the latest draft stays a draft', () => {
+    expect(historyStatus(draft, 'v2')).toBe('superseded');
+    expect(historyStatus(draft, 'v1')).toBe('draft');
+  });
+  it('other statuses are unchanged; a submitted approved version shows submitted', () => {
+    expect(historyStatus(version('v1', { status: 'changes-requested' }), 'v2')).toBe('changes-requested');
+    expect(historyStatus(version('v1', { status: 'approved' }), 'v2')).toBe('approved');
+    expect(historyStatus(version('v1', { status: 'approved' }), 'v2', true)).toBe('submitted');
   });
 });

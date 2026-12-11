@@ -18,7 +18,9 @@ import {
   hhmmUtc,
   LINKED_TYPE_PREFERENCE,
   MAIN_TYPE_PREFERENCE,
+  normalizeTypeName,
   pickIssueType,
+  pickMainIssueType,
   withUntranslatedNames,
 } from './demoScenario';
 
@@ -73,8 +75,9 @@ describe('pickIssueType', () => {
     expect(pickIssueType(types, MAIN_TYPE_PREFERENCE)?.id).toBe('3');
   });
 
-  it('falls back to the first non-subtask type', () => {
-    expect(pickIssueType([types[0], types[1], types[3]], MAIN_TYPE_PREFERENCE)?.id).toBe('2');
+  it('falls back to the first non-subtask type only when asked to', () => {
+    expect(pickIssueType([types[0], types[1]], ['incident'])?.id).toBe('2');
+    expect(pickIssueType([types[0], types[1]], ['incident'], false)).toBeNull();
     expect(pickIssueType([types[0]], MAIN_TYPE_PREFERENCE)).toBeNull();
   });
 
@@ -285,5 +288,47 @@ describe('issue type in a translated UI (zh-TW site)', () => {
     ]);
     expect(pickIssueType(merged, MAIN_TYPE_PREFERENCE)?.id).toBe('10002');
     expect(withUntranslatedNames(meta, [])).toEqual(meta);
+  });
+});
+
+describe('main incident type on the real site (Jira Service Management, [System] types)', () => {
+  // GET createmeta on the acceptance site: name and untranslatedName are both as listed.
+  const site = [
+    { id: '10002', name: '任務', untranslatedName: 'Task' },
+    { id: '10003', name: '子任務', untranslatedName: 'Sub-task', subtask: true },
+    { id: '10006', name: '[System] Incident', untranslatedName: '[System] Incident' },
+    { id: '10007', name: '[System] Service request', untranslatedName: '[System] Service request' },
+    { id: '10008', name: '[System] Service request with approvals', untranslatedName: '[System] Service request with approvals' },
+  ];
+
+  it('normalizes "[System] " away, trims and lower-cases', () => {
+    expect(normalizeTypeName('[System] Incident')).toBe('incident');
+    expect(normalizeTypeName('  [system]   Security Incident ')).toBe('security incident');
+    expect(normalizeTypeName('Task')).toBe('task');
+    expect(normalizeTypeName(undefined)).toBe('');
+  });
+
+  it('picks [System] Incident (10006), not 任務', () => {
+    expect(pickMainIssueType(site)?.id).toBe('10006');
+  });
+
+  it('related issues still pick Task (10002)', () => {
+    expect(pickIssueType(site, LINKED_TYPE_PREFERENCE)?.id).toBe('10002');
+  });
+
+  it('Security incident comes second', () => {
+    const types = [site[0], { id: '20', name: '[System] Security incident', untranslatedName: '[System] Security incident' }];
+    expect(pickMainIssueType(types)?.id).toBe('20');
+    expect(pickMainIssueType([...types, site[2]])?.id).toBe('10006');
+  });
+
+  it('never picks Post-incident review or a service request; falls back to Task', () => {
+    const types = [
+      { id: '30', name: '[System] Post-incident review', untranslatedName: '[System] Post-incident review' },
+      site[3],
+      site[0],
+    ];
+    expect(pickMainIssueType(types)?.id).toBe('10002');
+    expect(pickMainIssueType([types[0], site[3], site[1]])).toBeNull();
   });
 });

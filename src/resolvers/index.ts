@@ -66,7 +66,7 @@ import {
   demoKey,
   demoTimeline,
   LINKED_TYPE_PREFERENCE,
-  MAIN_TYPE_PREFERENCE,
+  pickMainIssueType,
   pickIssueType,
   type DemoPage,
   type DemoRecord,
@@ -848,9 +848,9 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
       );
       if (all.ok) types = withUntranslatedNames(types, all.value);
     }
-    const mainType = pickIssueType(types, MAIN_TYPE_PREFERENCE);
+    const mainType = pickMainIssueType(types);
     const linkedType = pickIssueType(types, LINKED_TYPE_PREFERENCE);
-    if (!mainType || !linkedType) return { ok: false, error: `No usable issue type in project ${projectKey}` };
+    if (!mainType || !linkedType) return { ok: false, error: `No Incident, Security incident or Task issue type in project ${projectKey}` };
 
     // Priority Highest for the incident (GET /rest/api/3/priority, read:jira-work).
     const priorities = await fetchJson<Array<{ id?: string; name?: string }>>('Jira GET priorities', () =>

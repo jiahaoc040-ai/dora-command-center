@@ -101,3 +101,32 @@ export function chainSummary(chain: ApprovedChain): string {
   const parts = chain.links.map((l) => `${l.versionId} (${shortHash(l.hash)})${l.linked ? '' : ' ✗'}`);
   return `Approved chain: ${parts.join(' → ')}${chain.broken ? ' — chain broken' : ''}`;
 }
+
+/** A value change is shown as separate Before / After blocks when either side is longer than this. */
+export const LONG_VALUE_CHARS = 200;
+/** Characters shown in a collapsed Before / After block. */
+export const PREVIEW_CHARS = 160;
+
+const charCount = (s: string): number => Array.from(s).length;
+
+export const isLongChange = (from: string, to: string): boolean =>
+  charCount(from) > LONG_VALUE_CHARS || charCount(to) > LONG_VALUE_CHARS;
+
+/** The first `max` characters plus "…", or the text itself when it fits. */
+export function preview(text: string, max = PREVIEW_CHARS): { text: string; truncated: boolean } {
+  const chars = Array.from(text);
+  return chars.length > max ? { text: `${chars.slice(0, max).join('')}…`, truncated: true } : { text, truncated: false };
+}
+
+/** Status shown in the version history (display only; the stored status is unchanged). */
+export type HistoryStatus = ReportVersion['status'] | 'superseded' | 'submitted';
+
+/**
+ * A draft with a newer version after it is "superseded"; an approved version
+ * recorded as submitted to the regulator is "submitted".
+ */
+export function historyStatus(v: ReportVersion, latestVersionId: string | undefined, submitted = false): HistoryStatus {
+  if (v.status === 'approved' && submitted) return 'submitted';
+  if (v.status === 'draft' && latestVersionId !== undefined && v.versionId !== latestVersionId) return 'superseded';
+  return v.status;
+}

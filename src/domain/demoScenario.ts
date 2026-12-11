@@ -304,20 +304,27 @@ export interface IssueTypeMeta {
   subtask?: boolean;
 }
 
-const sameName = (a: string | undefined, b: string): boolean => a?.trim().toLowerCase() === b.toLowerCase();
+/** Issue type name for matching: without a leading "[System] ", trimmed, lower case. */
+export const normalizeTypeName = (name: string | undefined): string =>
+  (name ?? '').trim().replace(/^\[system\]\s*/i, '').trim().toLowerCase();
 
 /**
- * First non-subtask type matching the preferences in order: untranslatedName
- * first (not affected by the UI language), then name. Otherwise the first
- * non-subtask type.
+ * First non-subtask type matching the preferences in order, comparing the
+ * normalized untranslatedName first (not affected by the UI language), then the
+ * normalized name. Matches are exact, so "Post-incident review" never matches
+ * "incident". Without a match: the first non-subtask type, unless
+ * fallbackToFirst is false (then null).
  */
-export function pickIssueType(types: IssueTypeMeta[], preferred: string[]): IssueTypeMeta | null {
+export function pickIssueType(types: IssueTypeMeta[], preferred: string[], fallbackToFirst = true): IssueTypeMeta | null {
   const usable = types.filter((t) => !t.subtask);
   for (const name of preferred) {
-    const match = usable.find((t) => sameName(t.untranslatedName, name)) ?? usable.find((t) => sameName(t.name, name));
+    const want = name.toLowerCase();
+    const match =
+      usable.find((t) => normalizeTypeName(t.untranslatedName) === want) ??
+      usable.find((t) => normalizeTypeName(t.name) === want);
     if (match) return match;
   }
-  return usable[0] ?? null;
+  return fallbackToFirst ? (usable[0] ?? null) : null;
 }
 
 /**
@@ -332,7 +339,11 @@ export function withUntranslatedNames(
   return types.map((t) => (t.untranslatedName || !byId.has(t.id) ? t : { ...t, untranslatedName: byId.get(t.id) }));
 }
 
-export const MAIN_TYPE_PREFERENCE = ['Incident'];
+/** Main incident: Incident, then Security incident, then Task; never any other type. */
+export const MAIN_TYPE_PREFERENCE = ['incident', 'security incident', 'task'];
+/** pickIssueType options for the main incident: no fallback to an arbitrary type. */
+export const pickMainIssueType = (types: IssueTypeMeta[]): IssueTypeMeta | null =>
+  pickIssueType(types, MAIN_TYPE_PREFERENCE, false);
 export const LINKED_TYPE_PREFERENCE = ['Task', 'Problem', 'Bug'];
 
 /** Plain text as an ADF document: paragraphs separated by blank lines; "## X" is a level-2 heading. */
