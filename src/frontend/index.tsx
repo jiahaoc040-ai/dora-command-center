@@ -158,13 +158,22 @@ const localStamp = (d: Date, timeZone: string): string => {
 };
 
 /** UTC on the page; entity local time (Europe/Berlin by default) in a tooltip. */
-const Timestamp = ({ value }: { value: Date | string | undefined | null }) => {
+const Timestamp = ({
+  value,
+  timeOnly = false,
+  color,
+}: {
+  value: Date | string | undefined | null;
+  timeOnly?: boolean;
+  color?: 'color.text.subtle';
+}) => {
   const { timeZone } = useContext(Display);
   const d = toDate(value);
-  if (!d) return <Text>—</Text>;
+  if (!d) return <Text color={color}>—</Text>;
+  const label = timeOnly ? `${d.toISOString().slice(11, 16)} UTC` : utcStamp(d);
   return (
     <Tooltip content={localStamp(d, timeZone)}>
-      <Text>{utcStamp(d)}</Text>
+      <Text color={color}>{label}</Text>
     </Tooltip>
   );
 };
@@ -683,16 +692,9 @@ const commentPostedIso = (title: string): string | null => {
   return m ? `${m[1]}T${m[2]}:00.000Z` : null;
 };
 
-const evidenceHeading = (e: Evidence): string => {
-  if (e.source !== 'jira-comment') return e.title;
+const commentSentence = (e: Evidence): string => {
   const body = stripCommentMeta(e.excerpt || '');
-  const sentence = body ? shorten(firstSentence(body), 60) : '';
-  const posted = commentPostedIso(e.title);
-  const clock = posted ? `${posted.slice(11, 16)} UTC` : null;
-  if (clock && sentence) return `Comment · ${clock} — ${sentence}`;
-  if (sentence) return `Comment — ${sentence}`;
-  if (clock) return `Comment · ${clock}`;
-  return 'Comment';
+  return body ? shorten(firstSentence(body), 60) : '';
 };
 
 const STATUS_CATEGORY_LABEL: Record<string, string> = {
@@ -708,21 +710,19 @@ const evidenceStatusLabel = (e: Evidence): string | null => {
   return e.status ?? null;
 };
 
-const STATUS_APPEARANCE = (status: string): 'success' | 'inprogress' | 'default' =>
-  /done|closed|resolved|complete/i.test(status) ? 'success' : /progress|review|waiting/i.test(status) ? 'inprogress' : 'default';
-
 /**
  * One evidence item on two wrapping lines so nothing is clipped by the panel edge.
  * The E-id toggles the excerpt; the source URL is a separate link.
  */
 const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
   const [open, setOpen] = useState(false);
-  const heading = evidenceHeading(e);
-  const shown = e.source === 'jira-comment' ? heading : shorten(heading);
   const canToggle = Boolean(e.excerpt);
   const statusLabel = evidenceStatusLabel(e);
   const postedAt = e.source === 'jira-comment' ? commentPostedIso(e.title) : null;
   const when = postedAt ?? e.capturedAt;
+  const sentence = e.source === 'jira-comment' ? commentSentence(e) : null;
+  const title = e.source === 'jira-comment' ? null : e.title;
+  const shownTitle = title ? shorten(title) : null;
   return (
     <Stack space="space.050">
       <Inline space="space.100" alignBlock="center" shouldWrap>
@@ -738,12 +738,18 @@ const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
         <Lozenge appearance={SOURCE_LABEL[e.source].appearance} maxWidth={400}>
           {SOURCE_LABEL[e.source].text}
         </Lozenge>
-        {shown !== heading ? (
-          <Tooltip content={heading}>
-            <Text>{shown}</Text>
+        {e.source === 'jira-comment' ? (
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            <Text>Comment ·</Text>
+            {postedAt ? <Timestamp value={postedAt} timeOnly /> : null}
+            {sentence ? <Text>— {sentence}</Text> : null}
+          </Inline>
+        ) : shownTitle !== title && title ? (
+          <Tooltip content={title}>
+            <Text>{shownTitle}</Text>
           </Tooltip>
         ) : (
-          <Text>{shown}</Text>
+          <Text>{shownTitle}</Text>
         )}
         {e.url ? (
           <Tooltip content="Open source">
@@ -758,7 +764,7 @@ const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
           <Text color="color.text.subtle">{statusLabel}</Text>
         ) : null}
         <Text color="color.text.subtle">{e.contentHash.slice(0, 8)}</Text>
-        {when ? <Text color="color.text.subtle">{when}</Text> : null}
+        {when ? <Timestamp value={when} color="color.text.subtle" /> : null}
       </Inline>
       {open && e.excerpt ? <Text>{e.excerpt}</Text> : null}
     </Stack>
