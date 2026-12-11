@@ -1582,7 +1582,13 @@ const ReportSection = ({
           percentageComplete: st.status === 'visited' ? 100 : 0,
         }))}
       />
-      {next === 'final' ? <Text>Next: final report (not implemented in this app yet).</Text> : null}
+      {next === 'final' ? (
+        <Inline space="space.050" alignBlock="center" shouldWrap>
+          <Text>Next: final report due</Text>
+          <Timestamp value={deadlines?.finalDeadline ?? null} />
+          <Text>— drafting the final report is outside this MVP.</Text>
+        </Inline>
+      ) : null}
       {error ? (
         <SectionMessage appearance="error" title="Report action failed">
           <Text>{error}</Text>
