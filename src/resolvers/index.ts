@@ -55,6 +55,7 @@ import {
   requestChangesVersion,
 } from '../domain/approval';
 import { approveVersion, createSubmission, verifyVersion } from '../domain/certificate';
+import { reportingCalendarConfig } from '../config';
 import { caseDeadlines, checkSubmission, deadlineFor, draftKind, firstSubmission, submissionFor } from '../domain/submission';
 import { formatDualIso, resolveTimeZone, TIME_ZONE_ENV } from '../domain/time';
 import { versionLabel, type ReportVersion } from '../domain/reportFields';
@@ -346,6 +347,7 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
       report: { ok: false, error },
       approvedReport: { ok: false, error },
       timeZone: entityTimeZone(),
+      calendar: reportingCalendarConfig(),
       people: {},
       versionKinds: {},
     };
@@ -380,7 +382,18 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
     ...reportPeople(report.ok ? report.value : null),
     ...reportPeople(approvedReport.ok ? approvedReport.value : null),
   ]);
-  return { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone: entityTimeZone(), people, versionKinds };
+  return {
+    incident,
+    regulatoryCase,
+    runbooks,
+    evidence,
+    report,
+    approvedReport,
+    timeZone: entityTimeZone(),
+    calendar: reportingCalendarConfig(),
+    people,
+    versionKinds,
+  };
 });
 
 /** Latest report only, for the panel's reload after Rovo saved a draft. */
@@ -600,7 +613,7 @@ async function callerCanEditIssue(issueKey: string): Promise<boolean> {
 
 /** Deadline of a report kind for a case, or null when the case timestamps cannot be parsed. */
 function deadlineOf(c: RegulatoryCase, kind: ReportVersion['kind']): Date | null {
-  const d = caseDeadlines(c);
+  const d = caseDeadlines(c, reportingCalendarConfig());
   return d ? deadlineFor(kind, d) : null;
 }
 

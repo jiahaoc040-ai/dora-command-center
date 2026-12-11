@@ -8,6 +8,7 @@ import { MAJOR_CRITERIA, panelState, type RegulatoryCase } from './regulatoryCas
 import { BACKEND_FIELDS } from './report';
 import { fieldErrorText, type FieldError } from './reportRules';
 import { notApplicableFields } from './reportFields';
+import { deadlinesJson, type DeadlinesJson, type ReportingCalendarConfig } from './deadlines';
 import { caseDeadlines, firstSubmission, nextReport, type ReportStage } from './submission';
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
@@ -62,6 +63,8 @@ export type ActionErrorCode =
   | 'SCHEMA_INVALID'
   | 'DUPLICATE_SAVE'
   | 'STORAGE_ERROR'
+  | 'NO_REPORT'
+  | 'INVALID_INPUT'
   | 'INTERNAL_ERROR';
 
 export interface ActionError {
@@ -115,14 +118,8 @@ export interface CaseContext {
     classifiedMajorAt: string;
     classification: { criteria: Array<{ id: string; label: string }>; rationale: string; decidedAt: string };
   };
-  deadlines: {
-    initial: string;
-    initialBoundBy: string;
-    intermediate: string;
-    intermediateBasis: string;
-    final: string;
-    finalBasis: string;
-  };
+  /** Deadlines in force, with the weekend / bank holiday adjustments (Art. 5(4)). */
+  deadlines: DeadlinesJson;
   evidence: {
     collectedAt: string;
     items: Array<{ id: string; source: EvidenceSource; title: string; url: string; excerpt: string; status?: string }>;
@@ -152,6 +149,7 @@ export function buildCaseContext(
   issueKey: string,
   regulatoryCase: RegulatoryCase | null,
   evidence: EvidenceRecord | null,
+  calendar: ReportingCalendarConfig,
 ): CaseContext | ActionError {
   const state = panelState(regulatoryCase);
   if (!regulatoryCase || state === 'no-case') {
@@ -164,7 +162,7 @@ export function buildCaseContext(
     return actionError('EVIDENCE_NOT_COLLECTED', `No evidence has been collected for ${issueKey}. Click "Collect evidence" in the DORA Command Center panel first.`);
   }
 
-  const d = caseDeadlines(regulatoryCase);
+  const d = caseDeadlines(regulatoryCase, calendar);
   if (!d) return actionError('INTERNAL_ERROR', `Stored case timestamps for ${issueKey} cannot be parsed`);
   const initial = firstSubmission(regulatoryCase.submissions, 'initial');
   const label = (id: string) => MAJOR_CRITERIA.find((c) => c.id === id)?.label ?? id;
@@ -183,14 +181,7 @@ export function buildCaseContext(
         decidedAt: regulatoryCase.classification.decidedAt,
       },
     },
-    deadlines: {
-      initial: d.initialDeadline.toISOString(),
-      initialBoundBy: d.initialBoundBy,
-      intermediate: d.intermediateDeadline.toISOString(),
-      intermediateBasis: d.intermediateBasis,
-      final: d.finalDeadline.toISOString(),
-      finalBasis: d.finalBasis,
-    },
+    deadlines: deadlinesJson(d, calendar.timeZone),
     evidence: {
       collectedAt: evidence.collectedAt,
       items: evidence.items.map((e) => ({

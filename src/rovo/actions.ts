@@ -14,7 +14,6 @@
  * context, and only after checking the user can browse that issue, because
  * action inputs come from the model and must not be trusted for authorization.
  */
-import api, { authorize, route } from '@forge/api';
 import {
   actionError,
   buildCaseContext,
@@ -26,6 +25,8 @@ import {
 } from '../domain/agentContext';
 import { canonicalJson, sha256Hex } from '../domain/certificate';
 import { resolveCaller } from './caller';
+import { userCanBrowse } from './permissions';
+import { reportingCalendarConfig } from '../config';
 import { statusCounts, validateReportDraft } from '../domain/report';
 import { INITIAL_NOT_SUBMITTED_MESSAGE } from '../domain/intermediateReport';
 import { firstSubmission } from '../domain/submission';
@@ -37,17 +38,6 @@ import { versionLabel } from '../domain/reportFields';
 interface ActionContext {
   principal?: { accountId?: string };
   accountId?: string;
-}
-
-/** BROWSE_PROJECTS on the issue for the invoking user (Authorize API, via the Jira bulk permissions API). */
-async function userCanBrowse(issueKey: string): Promise<boolean> {
-  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}?fields=project`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) return false;
-  const { id } = (await res.json()) as { id: string };
-  const result = await authorize().onJira([{ permissions: ['BROWSE_PROJECTS'], issues: [id] }]);
-  return result.some((r) => r.permission === 'BROWSE_PROJECTS' && (r.issues ?? []).map(String).includes(String(id)));
 }
 
 async function issueFor(action: string, payload: unknown): Promise<{ issueKey: string } | ActionError> {
@@ -78,7 +68,7 @@ export async function getCaseContext(payload: unknown, _context?: ActionContext)
     const [c, ev] = await Promise.all([getRegulatoryCase(target.issueKey), getEvidence(target.issueKey)]);
     if (!c.ok) return actionError('STORAGE_ERROR', c.error);
     if (!ev.ok) return actionError('STORAGE_ERROR', ev.error);
-    return buildCaseContext(target.issueKey, c.value, ev.value);
+    return buildCaseContext(target.issueKey, c.value, ev.value, reportingCalendarConfig());
   } catch (e) {
     console.error('get-case-context failed', e);
     return actionError('INTERNAL_ERROR', e instanceof Error ? e.message : String(e));

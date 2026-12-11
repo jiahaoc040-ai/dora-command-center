@@ -7,6 +7,15 @@ import {
   formatOverdue,
   formatRemaining,
   msRemaining,
+  adjustDeadline,
+  deadlinesJson,
+  extensionRules,
+  formatAdjustment,
+  localNoon,
+  reportingCalendar,
+  resolveReportingCalendarConfig,
+  type DeadlineKind,
+  type ReportingCalendarConfig,
 } from './deadlines';
 
 const utc = (iso: string) => new Date(iso);
@@ -238,5 +247,157 @@ describe('intermediate deadline: projected until the initial notification is sub
     expect(deadlineState(deadline, now, approvedAt, new Date('2026-12-10T13:00:00Z'))).toMatchObject({ kind: 'submitted', late: false });
     expect(deadlineState(deadline, now, approvedAt, new Date('2026-12-10T14:00:00Z'))).toMatchObject({ kind: 'submitted', late: true });
     expect(deadlineState(deadline, now, approvedAt, null)).toMatchObject({ kind: 'approved', late: false });
+  });
+});
+
+describe('weekends and bank holidays (Delegated Regulation (EU) 2025/301 Art. 5(4)-(6))', () => {
+  const config = (over: Partial<ReportingCalendarConfig> = {}): ReportingCalendarConfig => ({
+    ...resolveReportingCalendarConfig({}),
+    ...over,
+  });
+  /** An entity Art. 5(5) does not name: Art. 5(4) applies to all three reports. */
+  const PAYMENT = reportingCalendar(config(), 'payment-institution');
+  const BANK = reportingCalendar(config(), 'credit-institution');
+  const adjusted = (iso: string, kind: DeadlineKind = 'initial', cal = PAYMENT) => adjustDeadline(new Date(iso), kind, cal);
+  const text = (iso: string, kind: DeadlineKind = 'initial', cal = PAYMENT) => {
+    const a = adjusted(iso, kind, cal);
+    return a ? formatAdjustment(a, 'Europe/Berlin') : null;
+  };
+
+  it('defaults: DE, DE-HE, Europe/Berlin, no Art. 5(5) / 5(6) flags', () => {
+    expect(resolveReportingCalendarConfig({})).toEqual({
+      country: 'DE',
+      region: 'DE-HE',
+      timeZone: 'Europe/Berlin',
+      nis2EssentialOrImportant: false,
+      competentAuthorityDecision: false,
+    });
+    expect(
+      resolveReportingCalendarConfig({
+        ENTITY_COUNTRY: 'de',
+        ENTITY_HOLIDAY_REGION: 'de-by',
+        ENTITY_TIMEZONE: 'Europe/Berlin',
+        ENTITY_NIS2_ESSENTIAL_OR_IMPORTANT: 'true',
+        ENTITY_ART5_6_DECISION: 'TRUE',
+      }),
+    ).toMatchObject({ region: 'DE-BY', nis2EssentialOrImportant: true, competentAuthorityDecision: true });
+  });
+
+  it('a working day is not adjusted, whatever the time', () => {
+    expect(adjusted('2026-12-11T22:59:00Z')).toBeNull(); // Friday 23:59 CET
+    expect(adjusted('2026-12-24T10:00:00Z')).toBeNull(); // Christmas Eve is not a public holiday
+    expect(adjusted('2026-12-31T10:00:00Z')).toBeNull();
+  });
+
+  it('Saturday and Sunday: noon of Monday', () => {
+    expect(text('2026-12-12T09:00:00Z')).toBe('2026-12-12 (Saturday) → 2026-12-14 12:00 CET (Art. 5(4))');
+    expect(text('2026-12-13T22:00:00Z')).toBe('2026-12-13 (Sunday) → 2026-12-14 12:00 CET (Art. 5(4))');
+    expect(adjusted('2026-12-12T09:00:00Z')!.extendedTo!.toISOString()).toBe('2026-12-14T11:00:00.000Z');
+  });
+
+  it('the calendar date is the local one: Friday 23:30 UTC is Saturday in Frankfurt', () => {
+    expect(text('2026-12-11T23:30:00Z')).toBe('2026-12-12 (Saturday) → 2026-12-14 12:00 CET (Art. 5(4))');
+  });
+
+  it('Christmas: 25 December (Friday) and 26 December (Saturday), then Sunday: noon of Monday 28', () => {
+    expect(text('2026-12-25T08:00:00Z')).toBe('2026-12-25 (holiday: 1. Weihnachtstag) → 2026-12-28 12:00 CET (Art. 5(4))');
+    // the example of the specification: a holiday on a Saturday is named as the holiday
+    expect(text('2026-12-26T03:00:00Z')).toBe('2026-12-26 (holiday: 2. Weihnachtstag) → 2026-12-28 12:00 CET (Art. 5(4))');
+  });
+
+  it('Easter: Good Friday and Easter Monday chain to Tuesday, in summer time (CEST)', () => {
+    expect(text('2026-04-03T10:00:00Z')).toBe('2026-04-03 (holiday: Karfreitag) → 2026-04-07 12:00 CEST (Art. 5(4))');
+    expect(text('2026-04-06T10:00:00Z')).toBe('2026-04-06 (holiday: Ostermontag) → 2026-04-07 12:00 CEST (Art. 5(4))');
+    expect(adjusted('2026-04-06T10:00:00Z')!.extendedTo!.toISOString()).toBe('2026-04-07T10:00:00.000Z');
+  });
+
+  it('across the year end: New Year on Friday 2027 / Saturday 2028', () => {
+    expect(text('2027-01-01T08:00:00Z')).toBe('2027-01-01 (holiday: Neujahr) → 2027-01-04 12:00 CET (Art. 5(4))');
+    expect(text('2027-12-31T23:30:00Z')).toBe('2028-01-01 (holiday: Neujahr) → 2028-01-03 12:00 CET (Art. 5(4))');
+  });
+
+  it('consecutive: Ascension Thursday is followed by a working Friday; Whit Monday after a weekend', () => {
+    expect(text('2026-05-14T10:00:00Z')).toBe('2026-05-14 (holiday: Christi Himmelfahrt) → 2026-05-15 12:00 CEST (Art. 5(4))');
+    expect(text('2026-05-23T10:00:00Z')).toBe('2026-05-23 (Saturday) → 2026-05-26 12:00 CEST (Art. 5(4))');
+  });
+
+  it('state holidays follow ENTITY_HOLIDAY_REGION: Corpus Christi in Hesse, not in Berlin', () => {
+    expect(text('2026-06-04T10:00:00Z')).toBe('2026-06-04 (holiday: Fronleichnam) → 2026-06-05 12:00 CEST (Art. 5(4))');
+    expect(adjusted('2026-06-04T10:00:00Z', 'initial', reportingCalendar(config({ region: 'DE-BE' }), 'payment-institution'))).toBeNull();
+  });
+
+  it('daylight saving changes: noon is local noon', () => {
+    expect(localNoon('2026-03-30', 'Europe/Berlin').toISOString()).toBe('2026-03-30T10:00:00.000Z');
+    expect(localNoon('2026-10-26', 'Europe/Berlin').toISOString()).toBe('2026-10-26T11:00:00.000Z');
+    expect(text('2026-03-28T23:30:00Z')).toBe('2026-03-29 (Sunday) → 2026-03-30 12:00 CEST (Art. 5(4))');
+  });
+
+  it('Art. 5(5): credit institutions get no extension for the initial and intermediate reports; the final report does', () => {
+    expect(text('2026-12-26T03:00:00Z', 'initial', BANK)).toBe(
+      '2026-12-26 (holiday: 2. Weihnachtstag): not extended, Art. 5(5) (credit institution)',
+    );
+    expect(adjusted('2026-12-26T03:00:00Z', 'intermediate', BANK)).toMatchObject({ extendedTo: null, article: 'Art. 5(5)' });
+    expect(adjusted('2026-12-26T03:00:00Z', 'final', BANK)).toMatchObject({ article: 'Art. 5(4)' });
+    for (const type of ['central-counterparty', 'trading-venue-operator']) {
+      expect(extensionRules(type, config()).initial).toMatchObject({ applies: false, article: 'Art. 5(5)' });
+    }
+  });
+
+  it('Art. 5(5) NIS2 essential / important entities and Art. 5(6) competent authority decisions', () => {
+    expect(extensionRules('payment-institution', config({ nis2EssentialOrImportant: true }))).toEqual({
+      initial: { applies: false, article: 'Art. 5(5)', exclusion: 'essential or important entity under Directive (EU) 2022/2555' },
+      intermediate: { applies: false, article: 'Art. 5(5)', exclusion: 'essential or important entity under Directive (EU) 2022/2555' },
+      final: { applies: true },
+    });
+    expect(extensionRules('payment-institution', config({ competentAuthorityDecision: true })).intermediate).toEqual({
+      applies: false,
+      article: 'Art. 5(6)',
+      exclusion: 'competent authority decision',
+    });
+    expect(extensionRules('payment-institution', config())).toEqual({
+      initial: { applies: true },
+      intermediate: { applies: true },
+      final: { applies: true },
+    });
+  });
+
+  it('computeDeadlines: the deadline in force is extended, and projections count from it', () => {
+    // classified Saturday 2026-12-12 08:00 UTC: initial limit 12:00 UTC (Saturday) -> Monday 12:00 CET
+    const d = computeDeadlines(
+      { awarenessAt: new Date('2026-12-12T07:00:00Z'), classifiedMajorAt: new Date('2026-12-12T08:00:00Z') },
+      PAYMENT,
+    );
+    expect(d.initialDeadline.toISOString()).toBe('2026-12-14T11:00:00.000Z');
+    expect(d.adjustments.initial).toMatchObject({ reason: 'Saturday', article: 'Art. 5(4)' });
+    // intermediate projected from the extended initial deadline: Thursday 17, a working day
+    expect(d.intermediateDeadline.toISOString()).toBe('2026-12-17T11:00:00.000Z');
+    expect(d.adjustments.intermediate).toBeUndefined();
+    // final: 2027-01-17 is a Sunday -> Monday 18 noon
+    expect(d.finalDeadline.toISOString()).toBe('2027-01-18T11:00:00.000Z');
+    expect(d.adjustments.final).toMatchObject({ reason: 'Sunday', original: new Date('2027-01-17T11:00:00Z') });
+
+    const bank = computeDeadlines(
+      { awarenessAt: new Date('2026-12-12T07:00:00Z'), classifiedMajorAt: new Date('2026-12-12T08:00:00Z') },
+      BANK,
+    );
+    expect(bank.initialDeadline.toISOString()).toBe('2026-12-12T12:00:00.000Z');
+    expect(bank.adjustments.initial).toMatchObject({ extendedTo: null, article: 'Art. 5(5)' });
+
+    // without a calendar, as before
+    expect(computeDeadlines({ awarenessAt: new Date('2026-12-12T07:00:00Z'), classifiedMajorAt: new Date('2026-12-12T08:00:00Z') }).adjustments).toEqual({});
+  });
+
+  it('deadlinesJson carries the adjustments with their text', () => {
+    const d = computeDeadlines(
+      { awarenessAt: new Date('2026-12-26T00:00:00Z'), classifiedMajorAt: new Date('2026-12-25T23:00:00Z') },
+      PAYMENT,
+    );
+    expect(deadlinesJson(d, 'Europe/Berlin').adjustments.initial).toEqual({
+      original: '2026-12-26T03:00:00.000Z',
+      reason: 'holiday: 2. Weihnachtstag',
+      extendedTo: '2026-12-28T11:00:00.000Z',
+      article: 'Art. 5(4)',
+      text: '2026-12-26 (holiday: 2. Weihnachtstag) → 2026-12-28 12:00 CET (Art. 5(4))',
+    });
   });
 });

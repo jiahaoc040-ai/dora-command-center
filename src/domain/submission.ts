@@ -4,7 +4,7 @@
  * rules). The hash is computed in certificate.ts.
  */
 import { checkLateReason } from './approval';
-import { computeDeadlines, type DeadlineResult } from './deadlines';
+import { computeDeadlines, reportingCalendar, type DeadlineResult, type ReportingCalendarConfig } from './deadlines';
 import { parseJiraDateTime } from './jiraDate';
 import { REPORT_KIND_LABEL, type ReportKind, type ReportVersion } from './reportFields';
 import type { RegulatoryCase } from './regulatoryCase';
@@ -167,11 +167,14 @@ export const deadlineFor = (kind: ReportKind, d: DeadlineResult): Date =>
 
 /**
  * The case's deadlines: intermediate from the first initial submission + 72h,
- * final from the latest intermediate submission + 1 month, once recorded.
+ * final from the latest intermediate submission + 1 month, once recorded;
+ * extended under Art. 5(4) of Delegated Regulation (EU) 2025/301 per the
+ * calendar and the case's entity type (Art. 5(5)).
  * Null when the case timestamps cannot be parsed.
  */
 export function caseDeadlines(
-  c: Pick<RegulatoryCase, 'awarenessAt' | 'classifiedMajorAt' | 'submissions'>,
+  c: Pick<RegulatoryCase, 'awarenessAt' | 'classifiedMajorAt' | 'submissions' | 'entity'>,
+  calendar: ReportingCalendarConfig,
 ): DeadlineResult | null {
   const awarenessAt = parseJiraDateTime(c.awarenessAt);
   const classifiedMajorAt = parseJiraDateTime(c.classifiedMajorAt);
@@ -183,7 +186,7 @@ export function caseDeadlines(
     classifiedMajorAt,
     ...(initial ? { initialSubmittedAt: new Date(initial.submittedAt) } : {}),
     ...(intermediate ? { latestIntermediateSubmittedAt: new Date(intermediate.submittedAt) } : {}),
-  });
+  }, reportingCalendar(calendar, c.entity.type));
 }
 
 export type ReportStage = 'initial' | 'intermediate' | 'final';

@@ -1,3 +1,4 @@
+import type { ReportingCalendarConfig } from '../domain/deadlines';
 import type { RegulatoryCase } from '../domain/regulatoryCase';
 // Type-only: evidence.ts uses node:crypto, which must not reach the UI Kit bundle.
 import type { Evidence, EvidenceRecord, EvidenceSource, EvidenceWarning } from '../domain/evidence';
@@ -36,6 +37,8 @@ export interface PanelData {
   approvedReport: Section<ReportVersion | null>;
   /** Entity time zone for display (ENTITY_TIMEZONE, default Europe/Berlin). */
   timeZone: string;
+  /** Weekend / bank holiday calendar for the deadlines (Art. 5(4)-(6) of Delegated Regulation (EU) 2025/301). */
+  calendar: ReportingCalendarConfig;
   /** accountId -> display name, for the ids that could be resolved. */
   people: Record<string, string>;
   /** versionId -> kind of every report version, for "Intermediate report v1" labels. */

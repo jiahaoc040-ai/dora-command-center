@@ -154,7 +154,7 @@ export function factOnlyErrors(body: ReportBody): FieldError[] {
 export const fieldErrorText = (e: FieldError): string => `${e.field}: ${e.problem}`;
 
 /** Whether a missingInformation entry is about a field (its key, its name, or "Annex I 3.20"). */
-function mentions(entry: string, f: { key: string; label: string; annex: string }): boolean {
+export function mentions(entry: string, f: { key: string; label: string; annex: string }): boolean {
   const l = entry.toLowerCase();
   // "Annex I 2.1" must not match "Annex I 2.10".
   const byNumber = new RegExp(`annex i ${f.annex.replace('.', '\\.')}(?![0-9])`);

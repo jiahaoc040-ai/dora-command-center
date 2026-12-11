@@ -398,3 +398,23 @@ export const NOT_APPLICABLE_TEXT = 'Not applicable (criterion not met)';
 /** Fields of a kind whose classification criterion is not among the case's criteria. */
 export const notApplicableFields = (kind: ReportKind, criteria: ReadonlyArray<string>): FieldInfo[] =>
   fieldsFor(kind).filter((f) => f.criterion !== undefined && !criteria.includes(f.criterion));
+
+/**
+ * Whom to ask about an unknown field (the whom-to-ask table of the agent
+ * prompt, rovo/prompts/dora-reporting-officer.txt; kept equal by a unit test).
+ */
+export const ASK_WHOM: Readonly<Record<string, string>> = {
+  '2.8': 'vendor manager',
+  '2.9': 'business continuity manager',
+  '3.4': 'Business Analyst',
+  '3.5': 'payments service owner',
+  '3.9': 'payments service owner',
+  '3.10': 'payments service owner',
+  '3.11': 'finance',
+  '3.18': 'payments service owner',
+  '3.19': 'payments service owner',
+  '3.20': 'information security officer',
+  '3.31': 'Regulatory Reporting Lead',
+};
+export const ASK_WHOM_DEFAULT = 'the service owner';
+export const askWhom = (annex: string): string => ASK_WHOM[annex] ?? ASK_WHOM_DEFAULT;

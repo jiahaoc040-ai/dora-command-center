@@ -16,7 +16,8 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
      "Overdue by Xh Ym"; an approved report shows "Approved" or "Approved late", a submitted one
      "Submitted" or "Submitted late". The intermediate deadline is projected from the initial
      deadline until the initial notification is recorded as submitted, then it is
-     submittedAt + 72h ("from submission"); the final deadline stays projected.
+     submittedAt + 72h ("from submission"); the final deadline stays projected. Deadlines on a
+     weekend day or bank holiday are extended where Art. 5(4) allows (see below).
 - **Load NovaBank demo scenario** (no-case state; one demo per project, KVS `demo:{projectKey}`):
   creates in the current project the NBOPS-1 incident (issue type: names are compared without a
   leading "[System] ", trimmed and lower-cased, `untranslatedName` before `name`; Incident, then
@@ -150,6 +151,54 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   fails with "try again". (KVS `transact().check` only works on Custom Entities, so a transaction
   alone cannot guard a plain key.) A new report version claims its id on the case before the
   version is written.
+
+### Deadlines: weekends and bank holidays (Delegated Regulation (EU) 2025/301, Art. 5)
+
+Source: `docs/delegated-2025-301.pdf` (OJ L, 20.2.2025). The time limits are Art. 5(1)(a)-(c)
+and 5(2) (see `src/domain/deadlines.ts`). The weekend rule, as written:
+
+- Art. 5(4): "Where the time limit for the submission of an initial notification, intermediate
+  report, or a final report falls on a weekend day or a bank holiday in the Member State of the
+  reporting financial entity, the financial entity may submit the initial notification,
+  intermediate or final reports by noon of the next working day."
+- Art. 5(5): paragraph 4 does not apply to the initial notification or the intermediate report of
+  credit institutions, central counterparties, operators of trading venues and entities identified
+  as essential or important under Art. 3 of Directive (EU) 2022/2555 (NIS2).
+- Art. 5(6): a competent authority may decide that paragraph 4 does not apply to the initial
+  notification or the intermediate report of other entities that are significant or systemic.
+
+So the final report always qualifies; the initial notification and the intermediate report qualify
+only for entities outside Art. 5(5) / 5(6). The default entity (`ENTITY_TYPE=credit-institution`)
+therefore gets the extension for the final report only. The PDF's Art. 5(6) is the competent
+authority decision above; a transcription that gives a different paragraph 6 (submission at a
+competent authority's request) does not match the official text.
+
+How the app applies it (`adjustDeadline` in `src/domain/deadlines.ts`, holidays in
+`src/domain/holidays.ts`):
+
+- The deadline's calendar date is taken in the entity's time zone (`ENTITY_TIMEZONE`, default
+  `Europe/Berlin`). If it is a Saturday, a Sunday or a public holiday, the deadline in force becomes
+  12:00 local time of the next working day, skipping further weekend days and holidays
+  (25 Dec 2026 → Mon 28 Dec 12:00 CET). The regulation names no time zone; reading "falls on"
+  and "noon" in the Member State's local time is the app's interpretation.
+- Bank holidays: Germany only (`ENTITY_COUNTRY`, default `DE`). Nationwide statutory holidays plus
+  those of the federal state in `ENTITY_HOLIDAY_REGION` (ISO 3166-2, default `DE-HE`, Hesse, where
+  Frankfurt is), computed from the date of Easter (Karfreitag, Ostermontag, Christi Himmelfahrt,
+  Pfingstmontag, Fronleichnam where the state has it) and fixed dates; no external API. Holidays of
+  only some municipalities are not included. Christmas Eve and New Year's Eve are not public
+  holidays and are working days here. Another country: only weekends count and the panel says so;
+  an unknown German region: nationwide holidays only, with the same kind of note.
+- Art. 5(5) entity types: `credit-institution`, `central-counterparty`, `trading-venue-operator`
+  (`ENTITY_TYPE`, recorded on the case when it is opened). NIS2 essential or important entities:
+  `ENTITY_NIS2_ESSENTIAL_OR_IMPORTANT=true`. An Art. 5(6) decision: `ENTITY_ART5_6_DECISION=true`.
+- A projected deadline is counted from the extended deadline it is projected from (intermediate
+  from the initial deadline in force, final from the intermediate one). Overdue, "Approved late",
+  "Submitted late" and the late-submission reason use the deadline in force.
+- Panel: under the deadline, "Extended: weekend / bank holiday" and
+  "2026-12-26 (holiday: 2. Weihnachtstag) → 2026-12-28 12:00 CET (Art. 5(4))"; where the rule
+  does not apply, "Not extended" and "2026-12-26 (holiday: 2. Weihnachtstag): not extended,
+  Art. 5(5) (credit institution)". `get-case-context` and `get-case-status` return the same as
+  `deadlines.adjustments`.
 
 ### Intermediate report (Annex I 3.x)
 
@@ -316,6 +365,60 @@ transactions; the evidence only states transactions".
   `@forge/manifest` 13.10.0 used offline in CI-less checks still reports
   `app should NOT have additional property 'rovo'`.
 
+### MCP tools (rovo:mcp, Preview; read-only)
+
+Module `dora-mcp` ("DORA Command Center") exposes three GET actions as tools
+(https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/). They read
+KVS only and change nothing (`src/mcp/tools.ts`, responses built in `src/domain/mcpTools.ts`):
+
+- `get-case-status(issueKey)`: state (`open` / `classified`), entity, awareness and classification
+  times, classification criteria with their official names, the three deadlines in force with
+  their Art. 5(4) adjustments, the report due next (`stage`), and per report kind the latest
+  version (label, status), the latest approved version and the first submission.
+- `get-missing-fields(issueKey)`: the newest version's fields with status `unknown`, each with
+  `askWhom` (the prompt's whom-to-ask table, `ASK_WHOM` in `src/domain/reportFields.ts`, kept equal
+  by a test), `factOnly`, and the draft's missingInformation entries about it. `NO_REPORT` before
+  the first draft.
+- `get-report-certificate(issueKey, kind?)`: every approved version (or only `initial` /
+  `intermediate`): approver, approval time, `hash`, `prevHash`, late reason, the submission
+  (regulator reference, time, submitter, `submissionHash`) and `verification`, recomputed on every
+  call (hash, chain across kinds, submission hash; mismatching parts are named).
+
+Authorization: every call names an issue (the `issueKey` input, or the issue in the invocation
+context) and is refused with `FORBIDDEN` ("You do not have access to X, or it does not exist.")
+unless the invoking user has `BROWSE_PROJECTS` on it, checked with the Authorize API
+(`authorize().onJira`, scope `read:permission:jira`). An issue that does not exist gets the same
+answer, so its existence is not disclosed. The Authorize API checks the invoking user through
+`asUser()`; Atlassian's MCP tutorial notes that `asUser()` calls from third-party clients can fail
+until the user has an app consent entry for the app in their Connected apps. A failed check is a
+refusal (fail closed), so in that case the tools answer `FORBIDDEN` until the user has that consent
+entry. Whether the "Allow access" consent given in the issue panel counts as that entry is not
+stated in the documentation and has not been tested.
+
+Enable and connect:
+
+1. Deploy and upgrade the installations as usual (no new scope).
+2. Rovo Studio: in Rovo, **Create agent** → **Skip to manual step** → **Tools** → **Add tools** →
+   **Connected apps** → DORA Command Center → pick the tools → **Add**, then publish the agent.
+3. External MCP clients: off by default. A site or org admin opens Atlassian Administration →
+   **Apps** → **Sites** → the site → **Connected apps** → DORA Command Center → app details, and
+   turns on the tools under **Tools** (per site).
+4. Endpoint: `https://mcp.atlassian.com/forge/<appId>`, where `<appId>` is the UUID part of
+   `app.id` in `manifest.yml`; for this app
+   `https://mcp.atlassian.com/forge/235e451f-e1d0-4809-af50-0d18f0c31824`.
+5. Claude Desktop: Settings → Connectors → **Add custom connector**, name it, paste the endpoint
+   URL, **Connect**. Claude Code (the client in Atlassian's tutorial):
+   `claude mcp add --transport http dora-command-center https://mcp.atlassian.com/forge/<appId>`,
+   then `/mcp` to connect. Both open Atlassian's OAuth 2.1 consent screen: choose the site (only
+   sites where the app is installed and the tools are enabled are offered), review the scopes and
+   tools, approve.
+6. Test: ask the client "What is the DORA status of NBOPS-1?" (`get-case-status`), "Which fields are
+   still missing for NBOPS-1?" (`get-missing-fields`), "Verify the DORA certificates of NBOPS-1"
+   (`get-report-certificate`). With a user who cannot browse the issue, each answers `FORBIDDEN`.
+   Calls are logged in the developer console (Logs), e.g. `get-case-status: FORBIDDEN (...)`.
+
+`app.rovo` metadata, required for apps with `rovo:mcp` from 2027-01-05, is already set (see above).
+
 No Jira custom fields are required; classification state lives entirely in KVS.
 
 ## Run on your machine
@@ -346,6 +449,19 @@ forge variables set ENTITY_MEMBER_STATE DE
 forge variables set ENTITY_TIMEZONE Europe/Berlin
 ```
 
+Deadline calendar (Art. 5(4)-(6), see "Deadlines: weekends and bank holidays"; defaults DE, DE-HE,
+both flags off):
+
+```bash
+forge variables set ENTITY_COUNTRY DE
+forge variables set ENTITY_HOLIDAY_REGION DE-HE
+forge variables set ENTITY_NIS2_ESSENTIAL_OR_IMPORTANT false
+forge variables set ENTITY_ART5_6_DECISION false
+```
+
+`ENTITY_COUNTRY` decides the holiday calendar; keep it equal to `ENTITY_MEMBER_STATE`, which is
+recorded on the case.
+
 Open an incident, click the app button above Activity, and approve the
 "Allow access" prompt the first time (the resolver calls the APIs with `asUser()`).
 Adding a scope (`storage:app` on Day 2, `read:space:confluence` on Day 3.1,
@@ -366,7 +482,7 @@ one-atlas-wmok, all with `--environment "${FORGE_ENV:-development}"`
 
 | Path | What |
 |---|---|
-| `manifest.yml` | issue panel, resolver, Rovo agent / actions / skill, scopes, Jira + Confluence compatibility |
+| `manifest.yml` | issue panel, resolver, Rovo agent / actions / skill, MCP tools, scopes, Jira + Confluence compatibility |
 | `src/index.ts` | function entry (`index.handler`) |
 | `src/resolvers/index.ts` | `getPanelData`, `openRegulatoryCase`, `classifyAsMajor`, `collectEvidence`, `generateSkeleton`, `getReport` |
 | `src/rovo/actions.ts` | Rovo action handlers `getCaseContext`, `saveReportDraft` |
@@ -386,7 +502,13 @@ one-atlas-wmok, all with `--environment "${FORGE_ENV:-development}"`
 | `rovo/prompts/` | agent prompt |
 | `skills/dora-report-skill/` | Rovo skill: `SKILL.md`, JSON schema, example report |
 | `src/frontend/index.tsx` | UI Kit panel (case state machine) |
-| `src/domain/deadlines.ts` | pure deadline engine (UTC) |
+| `src/domain/deadlines.ts` | pure deadline engine (UTC), Art. 5(4)-(6) weekend / bank holiday extension |
+| `src/domain/holidays.ts` | German public holidays per federal state (computed, Easter-based) |
+| `src/mcp/tools.ts` | MCP tool handlers `getCaseStatus`, `getMissingFields`, `getReportCertificate` (authorization, KVS reads) |
+| `src/domain/mcpTools.ts` | MCP tool responses (pure) |
+| `src/rovo/permissions.ts` | `BROWSE_PROJECTS` check with the Authorize API |
+| `src/config.ts` | forge variables for the deadline calendar |
+| `docs/delegated-2025-301.pdf` | Commission Delegated Regulation (EU) 2025/301, the official text of the time limits |
 | `src/domain/regulatoryCase.ts` | pure case lifecycle: open -> classify as major, validation |
 | `src/domain/evidence.ts` | pure evidence builder: API responses -> `Evidence[]` + warnings, SHA-256 |
 | `src/domain/adf.ts` | Atlassian Document Format -> plain text |

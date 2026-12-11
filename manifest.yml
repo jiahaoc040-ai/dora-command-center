@@ -30,6 +30,17 @@ modules:
         tools:
           - get-case-context
           - save-report-draft
+  # Read-only tools for custom agents in Rovo Studio and, once a site or org admin turns them on
+  # (Atlassian Administration > Apps > Sites > site > Connected apps > this app > Tools), for
+  # external MCP clients at https://mcp.atlassian.com/forge/<appId>
+  # (https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/, Preview).
+  rovo:mcp:
+    - key: dora-mcp
+      name: DORA Command Center
+      tools:
+        - get-case-status
+        - get-missing-fields
+        - get-report-certificate
   action:
     - key: get-case-context
       name: Get DORA case context
@@ -67,6 +78,53 @@ modules:
           type: string
           required: false
           description: initial or intermediate (the nextReport from get-case-context). Must match the kind in reportJson.
+    - key: get-case-status
+      name: Get DORA case status
+      function: get-case-status-fn
+      actionVerb: GET
+      description: >-
+        Read-only. DORA case of a Jira incident: state, classification criteria, the three deadlines
+        (with weekend / bank holiday extensions, Art. 5(4) RTS 2025/301), the report due next and each
+        report's latest version. Caller must browse the issue.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: true
+          description: Key of the incident issue, e.g. NBOPS-1.
+    - key: get-missing-fields
+      name: Get missing DORA report fields
+      function: get-missing-fields-fn
+      actionVerb: GET
+      description: >-
+        Read-only. Lists the fields of the newest DORA report draft of a Jira incident that are unknown,
+        with whom to ask and whether the field is fact-only (verified only when the evidence states it).
+        The caller must be able to browse the issue.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: true
+          description: Key of the incident issue, e.g. NBOPS-1.
+    - key: get-report-certificate
+      name: Get DORA report certificate
+      function: get-report-certificate-fn
+      actionVerb: GET
+      description: >-
+        Read-only. Certificates of the approved DORA report versions of a Jira incident: SHA-256 hash,
+        prevHash, regulator reference, submission hash and a verification recomputed now. Caller must
+        browse the issue.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: true
+          description: Key of the incident issue, e.g. NBOPS-1.
+        kind:
+          title: Report kind
+          type: string
+          required: false
+          description: initial or intermediate, to return only that report's versions. Leave out for all.
   function:
     - key: resolver
       handler: index.handler
@@ -74,6 +132,12 @@ modules:
       handler: index.getCaseContext
     - key: save-report-draft-fn
       handler: index.saveReportDraft
+    - key: get-case-status-fn
+      handler: index.getCaseStatus
+    - key: get-missing-fields-fn
+      handler: index.getMissingFields
+    - key: get-report-certificate-fn
+      handler: index.getReportCertificate
 resources:
   - key: main
     path: src/frontend/index.tsx

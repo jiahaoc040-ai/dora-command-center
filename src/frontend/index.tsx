@@ -25,7 +25,18 @@ import ForgeReconciler, {
   Tooltip,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { basisLabel, deadlineState, formatOverdue, formatRemaining, type DeadlineResult } from '../domain/deadlines';
+import {
+  basisLabel,
+  deadlineState,
+  formatAdjustment,
+  formatOverdue,
+  formatRemaining,
+  resolveReportingCalendarConfig,
+  type DeadlineAdjustment,
+  type DeadlineResult,
+  type ReportingCalendarConfig,
+} from '../domain/deadlines';
+import { holidayCalendar } from '../domain/holidays';
 import {
   caseDeadlines,
   deadlineFor,
@@ -97,9 +108,15 @@ import type {
   VerifyResult,
 } from '../shared/types';
 
-/** Entity time zone, accountId -> name and versionId -> kind, from getPanelData. */
-const Display = createContext<{ timeZone: string; people: Record<string, string>; versionKinds: VersionKinds }>({
+/** Entity time zone, deadline calendar, accountId -> name and versionId -> kind, from getPanelData. */
+const Display = createContext<{
+  timeZone: string;
+  calendar: ReportingCalendarConfig;
+  people: Record<string, string>;
+  versionKinds: VersionKinds;
+}>({
   timeZone: DEFAULT_TIME_ZONE,
+  calendar: resolveReportingCalendarConfig({}),
   people: {},
   versionKinds: {},
 });
@@ -148,6 +165,7 @@ const DeadlineRow = ({
   note,
   approvedAt,
   submittedAt,
+  adjustment,
 }: {
   label: string;
   deadline: Date;
@@ -155,28 +173,41 @@ const DeadlineRow = ({
   note?: string;
   approvedAt?: Date | null;
   submittedAt?: Date | null;
+  /** Set when the time limit fell on a weekend day or bank holiday (Art. 5(4)). */
+  adjustment?: DeadlineAdjustment;
 }) => {
   const fmt = useFmt();
+  const { timeZone } = useContext(Display);
   const state = deadlineState(deadline, now, approvedAt, submittedAt);
   return (
-    <Inline space="space.100" alignBlock="center">
-      <Strong>{label}</Strong>
-      <Text>{fmt(deadline)}</Text>
-      {state.kind === 'submitted' ? (
-        <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Submitted late' : 'Submitted'}</Lozenge>
-      ) : state.kind === 'approved' ? (
-        <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Approved late' : 'Approved'}</Lozenge>
-      ) : state.kind === 'overdue' ? (
-        <Lozenge appearance="removed" isBold>
-          {formatOverdue(state.overdueMs)}
-        </Lozenge>
-      ) : (
-        <Lozenge appearance={state.remainingMs < 4 * 3600_000 ? 'moved' : 'success'}>
-          {formatRemaining(state.remainingMs)}
-        </Lozenge>
-      )}
-      {note ? <Text>({note})</Text> : null}
-    </Inline>
+    <Stack space="space.050">
+      <Inline space="space.100" alignBlock="center">
+        <Strong>{label}</Strong>
+        <Text>{fmt(deadline)}</Text>
+        {state.kind === 'submitted' ? (
+          <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Submitted late' : 'Submitted'}</Lozenge>
+        ) : state.kind === 'approved' ? (
+          <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Approved late' : 'Approved'}</Lozenge>
+        ) : state.kind === 'overdue' ? (
+          <Lozenge appearance="removed" isBold>
+            {formatOverdue(state.overdueMs)}
+          </Lozenge>
+        ) : (
+          <Lozenge appearance={state.remainingMs < 4 * 3600_000 ? 'moved' : 'success'}>
+            {formatRemaining(state.remainingMs)}
+          </Lozenge>
+        )}
+        {note ? <Text>({note})</Text> : null}
+      </Inline>
+      {adjustment ? (
+        <Inline space="space.100" alignBlock="center">
+          <Lozenge appearance={adjustment.extendedTo ? 'inprogress' : 'default'}>
+            {adjustment.extendedTo ? 'Extended: weekend / bank holiday' : 'Not extended'}
+          </Lozenge>
+          <Text color="color.text.subtle">{formatAdjustment(adjustment, timeZone)}</Text>
+        </Inline>
+      ) : null}
+    </Stack>
   );
 };
 
@@ -190,8 +221,10 @@ const Deadlines = ({
   /** The newest approved version, if any. */
   approvedReport?: ReportVersion | null;
 }) => {
-  // Intermediate = first initial submission + 72h, final = latest intermediate submission + 1 month, once recorded.
-  const r = caseDeadlines(regulatoryCase);
+  const { calendar } = useContext(Display);
+  // Intermediate = first initial submission + 72h, final = latest intermediate submission + 1 month, once recorded;
+  // extended to noon of the next working day where Art. 5(4) applies.
+  const r = caseDeadlines(regulatoryCase, calendar);
   if (!r) {
     return (
       <SectionMessage appearance="error">
@@ -202,6 +235,7 @@ const Deadlines = ({
       </SectionMessage>
     );
   }
+  const calendarWarning = holidayCalendar(calendar).warning;
   const approvedAt = (kind: ReportKind) =>
     approvedReport?.kind === kind && approvedReport.approvedAt ? new Date(approvedReport.approvedAt) : null;
   const submittedAt = (kind: ReportKind) => {
@@ -217,6 +251,7 @@ const Deadlines = ({
         note={r.initialBoundBy}
         approvedAt={approvedAt('initial')}
         submittedAt={submittedAt('initial')}
+        adjustment={r.adjustments.initial}
       />
       <DeadlineRow
         label="Intermediate"
@@ -225,8 +260,16 @@ const Deadlines = ({
         note={basisLabel(r.intermediateBasis)}
         approvedAt={approvedAt('intermediate')}
         submittedAt={submittedAt('intermediate')}
+        adjustment={r.adjustments.intermediate}
       />
-      <DeadlineRow label="Final" deadline={r.finalDeadline} now={now} note={basisLabel(r.finalBasis)} />
+      <DeadlineRow
+        label="Final"
+        deadline={r.finalDeadline}
+        now={now}
+        note={basisLabel(r.finalBasis)}
+        adjustment={r.adjustments.final}
+      />
+      {calendarWarning ? <Text color="color.text.warning">{calendarWarning}</Text> : null}
     </Stack>
   );
 };
@@ -1569,7 +1612,7 @@ const App = () => {
   if (fatal) return <ErrorBox title="Resolver call failed" error={fatal} />;
   if (!data) return <Spinner label="Loading incident" />;
 
-  const { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone, people } = data;
+  const { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone, calendar, people } = data;
   // Kinds read with the panel, plus versions saved since (a Rovo draft after Reload, a skeleton).
   const versionKinds: VersionKinds = {
     ...data.versionKinds,
@@ -1577,7 +1620,7 @@ const App = () => {
     ...(approvedReport.ok && approvedReport.value ? { [approvedReport.value.versionId]: approvedReport.value.kind } : {}),
   };
   const classified = regulatoryCase.ok && panelState(regulatoryCase.value) === 'classified';
-  const deadlines = regulatoryCase.ok && regulatoryCase.value ? caseDeadlines(regulatoryCase.value) : null;
+  const deadlines = regulatoryCase.ok && regulatoryCase.value ? caseDeadlines(regulatoryCase.value, calendar) : null;
   // Same rule as the resolver (isLateSubmission): only the first approval of a report kind can be late,
   // i.e. when the newest approved version is not already of the draft's kind.
   const draft = report.ok ? report.value : null;
@@ -1595,7 +1638,7 @@ const App = () => {
   const addPeople = (prev: PanelData, more?: Record<string, string>): PanelData =>
     more ? { ...prev, people: { ...prev.people, ...more } } : prev;
   return (
-    <Display.Provider value={{ timeZone, people, versionKinds }}>
+    <Display.Provider value={{ timeZone, calendar, people, versionKinds }}>
     <Stack space="space.200">
       <Heading size="small">Incident</Heading>
       {incident.ok ? (

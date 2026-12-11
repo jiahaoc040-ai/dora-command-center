@@ -14,7 +14,10 @@ import {
   type Submission,
   type SubmissionRequest,
 } from './submission';
-import type { DeadlineResult } from './deadlines';
+import { resolveReportingCalendarConfig, type DeadlineResult } from './deadlines';
+
+/** Defaults: DE / DE-HE, Europe/Berlin. */
+const CAL = resolveReportingCalendarConfig({});
 import type { ReportVersion } from './reportFields';
 
 const approved = (over: Partial<ReportVersion> = {}): ReportVersion =>
@@ -197,6 +200,8 @@ describe('stage and deadlines from submissions', () => {
   const c = {
     awarenessAt: '2026-12-10T09:15:00.000Z',
     classifiedMajorAt: '2026-12-10T09:40:00.000Z',
+    // Art. 5(5): no weekend extension for the initial and intermediate reports (2026-12-13 is a Sunday)
+    entity: { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' },
   };
   const initial = sub('v1', '2026-12-10T12:00:00.000Z');
   const intermediate = sub('v2', '2026-12-12T08:30:00.000Z', 'intermediate');
@@ -213,28 +218,28 @@ describe('stage and deadlines from submissions', () => {
   });
 
   it('projected deadlines until submissions are recorded', () => {
-    const d = caseDeadlines({ ...c, submissions: [] })!;
+    const d = caseDeadlines({ ...c, submissions: [] }, CAL)!;
     expect(d.initialDeadline.toISOString()).toBe('2026-12-10T13:40:00.000Z');
     expect(d.intermediateBasis).toBe('projected');
     expect(d.finalBasis).toBe('projected');
-    expect(caseDeadlines({ ...c, classifiedMajorAt: undefined })).toBeNull();
+    expect(caseDeadlines({ ...c, classifiedMajorAt: undefined }, CAL)).toBeNull();
   });
 
   it('intermediate from the initial submission + 72h; final switches to the latest intermediate submission + 1 month', () => {
-    const afterInitial = caseDeadlines({ ...c, submissions: [initial] })!;
+    const afterInitial = caseDeadlines({ ...c, submissions: [initial] }, CAL)!;
     expect(afterInitial.intermediateDeadline.toISOString()).toBe('2026-12-13T12:00:00.000Z');
     expect(afterInitial.intermediateBasis).toBe('submitted');
     expect(afterInitial.finalDeadline.toISOString()).toBe('2027-01-13T12:00:00.000Z');
     expect(afterInitial.finalBasis).toBe('projected');
 
-    const afterIntermediate = caseDeadlines({ ...c, submissions: [initial, intermediate] })!;
+    const afterIntermediate = caseDeadlines({ ...c, submissions: [initial, intermediate] }, CAL)!;
     expect(afterIntermediate.intermediateDeadline.toISOString()).toBe('2026-12-13T12:00:00.000Z');
     expect(afterIntermediate.finalDeadline.toISOString()).toBe('2027-01-12T08:30:00.000Z');
     expect(afterIntermediate.finalBasis).toBe('submitted');
 
     // an updated intermediate report moves the final deadline
     expect(latestSubmission([initial, update, intermediate], 'intermediate')).toBe(update);
-    expect(caseDeadlines({ ...c, submissions: [initial, intermediate, update] })!.finalDeadline.toISOString()).toBe(
+    expect(caseDeadlines({ ...c, submissions: [initial, intermediate, update] }, CAL)!.finalDeadline.toISOString()).toBe(
       '2027-01-13T10:00:00.000Z',
     );
   });

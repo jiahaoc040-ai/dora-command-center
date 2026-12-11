@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { buildCaseContext, contextAccountId, isDuplicateSave, resolveIssueKey, saveError } from './agentContext';
 import type { EvidenceRecord } from './evidence';
 import { classifyAsMajor, openCase } from './regulatoryCase';
+import { resolveReportingCalendarConfig } from './deadlines';
+
+const CAL = resolveReportingCalendarConfig({});
 
 describe('resolveIssueKey', () => {
   it('prefers the issue in context over the LLM input', () => {
@@ -60,7 +63,7 @@ describe('buildCaseContext', () => {
   };
 
   it('returns the classification criteria and the not-applicable threshold fields', () => {
-    expect(buildCaseContext('NBOPS-1', classified, evidence)).toMatchObject({
+    expect(buildCaseContext('NBOPS-1', classified, evidence, CAL)).toMatchObject({
       classificationCriteria: ['critical-services'],
       notApplicableFields: [
         { field: '2.6 geographicalSpread', criterion: 'geographical-spread' },
@@ -72,19 +75,19 @@ describe('buildCaseContext', () => {
   });
 
   it('returns structured errors when the case is not ready', () => {
-    expect(buildCaseContext('NBOPS-1', null, evidence)).toMatchObject({ ok: false, errorCode: 'CASE_NOT_OPEN' });
-    expect(buildCaseContext('NBOPS-1', open, evidence)).toMatchObject({ ok: false, errorCode: 'CASE_NOT_CLASSIFIED' });
-    expect(buildCaseContext('NBOPS-1', classified, null)).toMatchObject({
+    expect(buildCaseContext('NBOPS-1', null, evidence, CAL)).toMatchObject({ ok: false, errorCode: 'CASE_NOT_OPEN' });
+    expect(buildCaseContext('NBOPS-1', open, evidence, CAL)).toMatchObject({ ok: false, errorCode: 'CASE_NOT_CLASSIFIED' });
+    expect(buildCaseContext('NBOPS-1', classified, null, CAL)).toMatchObject({
       ok: false,
       errorCode: 'EVIDENCE_NOT_COLLECTED',
     });
-    expect(buildCaseContext('NBOPS-1', classified, { ...evidence, items: [] })).toMatchObject({
+    expect(buildCaseContext('NBOPS-1', classified, { ...evidence, items: [] }, CAL)).toMatchObject({
       errorCode: 'EVIDENCE_NOT_COLLECTED',
     });
   });
 
   it('returns the case, deadlines and evidence', () => {
-    const r = buildCaseContext('NBOPS-1', { ...classified, reportVersionIds: ['v1', 'v2'] }, evidence);
+    const r = buildCaseContext('NBOPS-1', { ...classified, reportVersionIds: ['v1', 'v2'] }, evidence, CAL);
     if (!r.ok) throw new Error(r.message);
     expect(r.case.classification.criteria).toEqual([{ id: 'critical-services', label: 'Critical services affected' }]);
     // Initial: 4h after classification, capped at 24h after awareness.
@@ -118,7 +121,7 @@ describe('buildCaseContext', () => {
       submissionHash: 'b'.repeat(64),
       kind: 'initial' as const,
     };
-    const r = buildCaseContext('NBOPS-1', { ...classified, reportVersionIds: ['v1', 'v2'], submissions: [submission] }, evidence);
+    const r = buildCaseContext('NBOPS-1', { ...classified, reportVersionIds: ['v1', 'v2'], submissions: [submission] }, evidence, CAL);
     if (!r.ok) throw new Error(r.message);
     expect(r.initialSubmission).toEqual({ versionId: 'v2', regulatorReference: 'BaFin-2026-0042', submittedAt: '2026-12-10T12:00:00.000Z' });
     expect(r.nextReport).toBe('intermediate');
