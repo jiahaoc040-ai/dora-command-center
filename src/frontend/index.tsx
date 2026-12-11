@@ -27,7 +27,7 @@ import ForgeReconciler, {
   Tooltip,
   xcss,
 } from '@forge/react';
-import { invoke } from '@forge/bridge';
+import { invoke, showFlag } from '@forge/bridge';
 import {
   deadlineState,
   formatAdjustment,
@@ -1018,8 +1018,16 @@ const SubmitForm = ({
         submittedAt,
         ...(needsReason ? { lateReason } : {}),
       })) as SubmitResult;
-      if (r.ok) onSubmitted(r.value, r.people, r.warning);
-      else setError(r.error);
+      if (r.ok) {
+        showFlag({
+          id: `dora-submitted-${report.versionId}`,
+          title: 'Submission recorded',
+          description: 'Audit comment posted to Jira. Refresh the issue to see it.',
+          appearance: 'success',
+          isAutoDismiss: true,
+        });
+        onSubmitted(r.value, r.people, r.warning);
+      } else setError(r.error);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1220,8 +1228,18 @@ const ReviewControls = ({
     setError(null);
     try {
       const r = (await invoke<ApproveResult>(name, { versionId: report.versionId, ...payload })) as ApproveResult;
-      if (r.ok) onReviewed(r.value, r.people, r.warning);
-      else setError(r.error);
+      if (r.ok) {
+        if (name === 'approveReport') {
+          showFlag({
+            id: `dora-approved-${report.versionId}`,
+            title: 'Report approved',
+            description: 'Audit comment posted to Jira. Refresh the issue to see it.',
+            appearance: 'success',
+            isAutoDismiss: true,
+          });
+        }
+        onReviewed(r.value, r.people, r.warning);
+      } else setError(r.error);
     } catch (e) {
       setError(String(e));
     } finally {
