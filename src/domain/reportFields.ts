@@ -160,6 +160,7 @@ export const REPORT_FIELDS: ReadonlyArray<FieldInfo & { key: ReportFieldKey }> =
     key: 'geographicalSpread',
     label: 'Materiality thresholds for the classification criterion ‘Geographical spread’',
     annex: '2.6',
+    criterion: 'geographical-spread',
   },
   { key: 'discovery', label: 'Discovery of the major ICT-related incident', annex: '2.7' },
   {
@@ -204,8 +205,8 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
     label: 'Information on whether the numbers are actual or estimates, or whether there has not been any impact',
     type: 'Choice (multiple)',
   },
-  { annex: '3.13', label: 'Reputational impact', type: 'Choice (multiple)', inferenceAllowed: false },
-  { annex: '3.14', label: 'Contextual information about the reputational impact', type: 'Alphanumeric' },
+  { annex: '3.13', label: 'Reputational impact', type: 'Choice (multiple)', inferenceAllowed: false, criterion: 'reputational-impact' },
+  { annex: '3.14', label: 'Contextual information about the reputational impact', type: 'Alphanumeric', criterion: 'reputational-impact' },
   { annex: '3.15', key: 'duration', label: 'Duration of the major ICT-related incident', type: 'DD:HH:MM' },
   { annex: '3.16', key: 'serviceDowntime', label: 'Service downtime', type: 'DD:HH:MM' },
   {

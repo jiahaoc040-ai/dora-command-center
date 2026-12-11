@@ -132,7 +132,7 @@ export interface CaseContext {
   backendSetFields: { initial: string[]; intermediate: string[] };
   /** Ids of the criteria the case was classified on. */
   classificationCriteria: string[];
-  /** Intermediate threshold fields whose criterion was not met: the backend marks them not applicable. */
+  /** Threshold fields (2.6; 3.18-3.20) whose criterion was not met: the backend marks them not applicable. */
   notApplicableFields: Array<{ field: string; criterion: string }>;
   latestReportVersionId: string | null;
   /** First submission of the initial notification to the regulator, or null. */
@@ -206,7 +206,10 @@ export function buildCaseContext(
     backendSetFields: { initial: [...BACKEND_FIELDS], intermediate: [...INTERMEDIATE_BACKEND_FIELDS] },
     classificationCriteria: [...regulatoryCase.classification.criteria],
     // Threshold fields of criteria the case was not classified on: leave them out.
-    notApplicableFields: notApplicableFields('intermediate', regulatoryCase.classification.criteria).map((f) => ({
+    notApplicableFields: [
+      ...notApplicableFields('initial', regulatoryCase.classification.criteria),
+      ...notApplicableFields('intermediate', regulatoryCase.classification.criteria),
+    ].map((f) => ({
       field: `${f.annex} ${f.key}`,
       criterion: f.criterion as string,
     })),

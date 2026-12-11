@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fieldErrorText } from './reportRules';
-import { classifyAsMajor, openCase, type RegulatoryCase } from './regulatoryCase';
+import { classifyAsMajor, openCase, type MajorCriterionId, type RegulatoryCase } from './regulatoryCase';
 import {
   BACKEND_FIELDS,
   completeMissingInformation,
@@ -23,6 +23,7 @@ import {
   REPORT_FIELDS,
   backendSourceText,
   kindVersionNumber,
+  notApplicableFields,
   valueWithSpecification,
   versionLabel,
 } from './reportFields';
@@ -39,7 +40,7 @@ function classifiedCase(): RegulatoryCase {
     now: new Date('2026-12-10T09:40:00Z'),
   });
   return classifyAsMajor(open, {
-    criteria: ['critical-services', 'clients-transactions'],
+    criteria: ['critical-services', 'clients-transactions', 'geographical-spread'],
     rationale: 'Card payments unavailable.',
     decidedBy: 'account-123',
     now: new Date('2026-12-10T10:00:00Z'),
@@ -147,6 +148,110 @@ describe('2.6 / 2.7 follow Annex II', () => {
   });
 });
 
+describe("2.6 is conditional on the 'Geographical spread' criterion (Annex II: Yes, if 'Geographical spread' threshold is met)", () => {
+  /** The same case, classified on other criteria. */
+  const ctxWith = (criteria: MajorCriterionId[]) => {
+    const c = ctx();
+    return { ...c, regulatoryCase: { ...c.regulatoryCase, classification: { ...c.regulatoryCase.classification!, criteria } } };
+  };
+  const withoutSpread = () => ctxWith(['clients-transactions', 'critical-services']);
+
+  it('2.6 is the only initial field with a criterion', () => {
+    expect(REPORT_FIELDS.filter((f) => f.criterion).map((f) => [f.annex, f.criterion])).toEqual([['2.6', 'geographical-spread']]);
+  });
+
+  it('criterion not met: a value is rejected with SCHEMA_INVALID and a fix like 3.20', () => {
+    const d = agentDraft();
+    d.geographicalSpread = { value: ['AT', 'DE'], evidenceIds: ['E1'], status: 'verified' };
+    const r = validateReportDraft(d, withoutSpread());
+    if (r.ok) throw new Error('expected SCHEMA_INVALID');
+    expect(r.errorCode).toBe('SCHEMA_INVALID');
+    expect(r.fieldErrors).toEqual([
+      {
+        field: '2.6 geographicalSpread',
+        problem: 'is not applicable: the ‘Geographical spread’ criterion was not met',
+        fix: "2.6 applies only when the 'Geographical spread' criterion was met; this case was classified on: Clients, financial counterparts and transactions affected, Critical services affected. Leave 2.6 empty (not applicable).",
+      },
+    ]);
+  });
+
+  it('criterion not met: left out, or empty, the backend sets 2.6 to not-applicable, not counted as unknown', () => {
+    const left = agentDraft();
+    delete left.geographicalSpread;
+    for (const d of [left, agentDraft()]) {
+      const r = validateReportDraft(d, withoutSpread());
+      if (!r.ok) throw new Error(JSON.stringify(r.fieldErrors));
+      const body = r.body as InitialNotification;
+      expect(body.geographicalSpread).toEqual({
+        value: null,
+        evidenceIds: [],
+        status: 'not-applicable',
+        note: 'The ‘Geographical spread’ classification criterion was not met',
+      });
+      expect(statusCounts(body).unknown).toBe(2);
+      expect(body.missingInformation.some((m) => /2\.6/.test(m))).toBe(false);
+    }
+  });
+
+  it('criterion not met: an agent cannot set not-applicable on 2.6 any other way than leaving it out (overwritten)', () => {
+    const d = agentDraft();
+    d.geographicalSpread = { value: null, evidenceIds: [], status: 'not-applicable' };
+    const r = validateReportDraft(d, withoutSpread());
+    expect(r.ok).toBe(true);
+  });
+
+  it('criterion met: 2.6 is required', () => {
+    const d = agentDraft();
+    delete d.geographicalSpread;
+    const r = validateReportDraft(d, ctx());
+    if (r.ok) throw new Error('expected SCHEMA_INVALID');
+    expect(r.fieldErrors).toEqual([
+      expect.objectContaining({ field: '2.6 geographicalSpread', problem: 'is missing' }),
+    ]);
+  });
+
+  it('criterion met: 2.6 with codes is stored; status not-applicable is rejected', () => {
+    const d = agentDraft();
+    d.geographicalSpread = { value: ['AT', 'DE'], evidenceIds: ['E1'], status: 'verified' };
+    const r = validateReportDraft(d, ctx());
+    if (!r.ok) throw new Error(JSON.stringify(r.fieldErrors));
+    expect((r.body as InitialNotification).geographicalSpread.value).toEqual(['AT', 'DE']);
+
+    d.geographicalSpread = { value: null, evidenceIds: [], status: 'not-applicable' };
+    expect(expectErrors(validateReportDraft(d, ctx())).join('\n')).toMatch(/2\.6 geographicalSpread.*not-applicable/);
+  });
+
+  it('the skeleton marks 2.6 not-applicable unless the criterion was met, and passes its own validation', () => {
+    const evidence = [{ id: 'E1', source: 'jira-issue', title: 'NBOPS-1', excerpt: 'x' }];
+    const c = withoutSpread();
+    const s = generateSkeleton(c.regulatoryCase, evidence);
+    expect(s.geographicalSpread.status).toBe('not-applicable');
+    expect(validateReportDraft(s, c)).toEqual({ ok: true, body: s });
+    expect(generateSkeleton(ctx().regulatoryCase, evidence).geographicalSpread.status).toBe('unknown');
+  });
+
+  it('schema.json: 2.6 is optional, like the backend fields', () => {
+    const schema = reportJsonSchema() as { required: string[] };
+    expect(schema.required).not.toContain('geographicalSpread');
+    expect(schema.required).toContain('discovery');
+  });
+});
+
+describe("3.13 / 3.14 depend on 'Reputational impact' and stay outside the MVP", () => {
+  it('both carry the criterion and have no JSON key (shown as not assessed)', () => {
+    const rows = INTERMEDIATE_ANNEX.filter((e) => e.annex === '3.13' || e.annex === '3.14');
+    expect(rows.map((e) => [e.annex, e.criterion, e.key])).toEqual([
+      ['3.13', 'reputational-impact', undefined],
+      ['3.14', 'reputational-impact', undefined],
+    ]);
+  });
+
+  it('they are never in notApplicableFields, whatever the criteria', () => {
+    expect(notApplicableFields('intermediate', []).map((f) => f.annex)).toEqual(['3.18', '3.19', '3.20']);
+    expect(notApplicableFields('intermediate', ['reputational-impact']).map((f) => f.annex)).toEqual(['3.18', '3.19', '3.20']);
+  });
+});
+
 describe('validateReportDraft: rule 2 (evidence ids exist)', () => {
   it('rejects ids that are not in the registry and lists the valid ones', () => {
     const d = agentDraft();
@@ -212,7 +317,7 @@ describe('validateReportDraft: rule 4 (backend overwrite)', () => {
     expect(body.incidentReferenceCode).toMatchObject({ value: 'NB-NBOPS-1', status: 'verified', evidenceIds: [] });
     expect(body.detectedAt.value).toBe('2026-12-10T09:12:00.000Z');
     expect(body.classifiedMajorAt.value).toBe('2026-12-10T10:00:00.000Z');
-    expect(body.classificationCriteria.value).toEqual(['clients-transactions', 'critical-services']);
+    expect(body.classificationCriteria.value).toEqual(['clients-transactions', 'geographical-spread', 'critical-services']);
   });
 
   it('fills backend fields the agent left out', () => {

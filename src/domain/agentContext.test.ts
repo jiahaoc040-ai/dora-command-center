@@ -63,6 +63,7 @@ describe('buildCaseContext', () => {
     expect(buildCaseContext('NBOPS-1', classified, evidence)).toMatchObject({
       classificationCriteria: ['critical-services'],
       notApplicableFields: [
+        { field: '2.6 geographicalSpread', criterion: 'geographical-spread' },
         { field: '3.18 memberStateImpactTypes', criterion: 'geographical-spread' },
         { field: '3.19 memberStateImpactDescription', criterion: 'geographical-spread' },
         { field: '3.20 dataLosses', criterion: 'data-losses' },

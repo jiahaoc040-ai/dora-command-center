@@ -44,13 +44,18 @@ Every field is an object `{ "value", "evidenceIds", "status", "note"? }`.
 | classifiedMajorAt | 2.3 | string | backend (case record) |
 | description | 2.4 | string | you |
 | classificationCriteria | 2.5 | string[] | backend (case record) |
-| geographicalSpread | 2.6 | string[] of ISO 3166-1 alpha-2 country codes in upper case, e.g. `["DE", "FR"]` | you |
+| geographicalSpread | 2.6 | string[] of ISO 3166-1 alpha-2 country codes in upper case, e.g. `["DE", "FR"]` | you, only if the case's criteria include `geographical-spread`; otherwise leave it out (backend: not applicable) |
 | discovery | 2.7 | one of: `IT Security`, `staff`, `internal audit`, `external audit`, `clients`, `financial counterparts`, `third-party provider`, `attacker`, `monitoring systems`, `authority/agency/ law enforcement body`, `other` | you |
 | originatesFromThirdParty | 2.8 | boolean | you |
 | bcpActivated | 2.9 | boolean | you |
 | otherInformation | 2.10 | string | you |
 
-- 2.6: country codes only (`DE`, not `Germany` or `de`), one per affected Member State.
+- 2.6: country codes only (`DE`, not `Germany` or `de`), one per affected Member State. Annex II
+  makes 2.6 mandatory only "if 'Geographical spread' threshold is met": fill it only when
+  `classificationCriteria` includes `geographical-spread` (then it is required); otherwise leave it
+  out. A value is rejected: "2.6 applies only when the 'Geographical spread' criterion was met; this
+  case was classified on: …. Leave 2.6 empty (not applicable)." `references/example-report.json`
+  is a case classified on `geographical-spread`, so it has 2.6.
 - 2.7: copy the value exactly as listed (Annex II), including the space in
   `authority/agency/ law enforcement body`. With `other`, add `"otherSpecification"` to the field
   object with a one-sentence description, e.g.
@@ -91,7 +96,7 @@ panel as "Not assessed (outside MVP scope)".
   unknown. Do not compute it yourself.
 - 3.1 and 3.15 are optional: omit them (the backend fills them in, and overwrites them if sent).
 - Threshold fields for a classification criterion are filled only if that criterion is in the case's classification criteria; otherwise leave them out — the backend marks them not applicable.
-  `get-case-context` returns `classificationCriteria` and `notApplicableFields`. 3.18 and 3.19 need
+  `get-case-context` returns `classificationCriteria` and `notApplicableFields`. 2.6 (initial), 3.18 and 3.19 need
   the 'Geographical spread' criterion (`geographical-spread`), 3.20 needs 'Data losses'
   (`data-losses`). A value in a not-applicable field is rejected; when the criterion was met, the
   field is required. The panel shows them as "Not applicable (criterion not met)"; they are not

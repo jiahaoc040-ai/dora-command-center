@@ -16,10 +16,15 @@
 import { parseJiraDateTime } from './jiraDate';
 import type { Submission } from './submission';
 
-/** The six DORA major-incident criteria shown in the panel. */
+/**
+ * The seven classification criteria of Annex II field 2.5 of ITS 2025/302
+ * (docs/its-2025-302.pdf), in the official order and wording (first letter
+ * capitalised). The ids are stable keys of stored cases.
+ */
 export const MAJOR_CRITERIA = [
-  { id: 'clients-transactions', label: 'Clients / transactions affected' },
-  { id: 'duration-downtime', label: 'Duration / downtime' },
+  { id: 'clients-transactions', label: 'Clients, financial counterparts and transactions affected' },
+  { id: 'reputational-impact', label: 'Reputational impact' },
+  { id: 'duration-downtime', label: 'Duration and service downtime' },
   { id: 'geographical-spread', label: 'Geographical spread' },
   { id: 'data-losses', label: 'Data losses' },
   { id: 'critical-services', label: 'Critical services affected' },

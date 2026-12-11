@@ -73,7 +73,7 @@ const classifiedCase = {
   awarenessAt: '2026-12-12T08:00:00.000Z',
   classifiedMajorAt: '2026-12-12T08:30:00.000Z',
   classification: {
-    criteria: ['clients-transactions'],
+    criteria: ['clients-transactions', 'geographical-spread'],
     decidedBy: 'acc-123',
     decidedAt: '2026-12-12T08:30:00.000Z',
     rationale: 'Card payments down',
@@ -315,8 +315,9 @@ describe('intermediate report', () => {
   it('save-report-draft accepts kind intermediate and stores it with the backend fields', async () => {
     store.set('case:NBOPS-1', { ...classifiedCase, reportVersionIds: ['v1'], submissions: [initialSubmission] });
     const r = await saveReportDraft(inContext({ reportJson: intermediateExample, kind: 'intermediate' }), fnContext('acc-9'));
-    // Classified on clients/transactions only: 3.18, 3.19, 3.20 not applicable, not counted.
-    expect(r).toMatchObject({ ok: true, kind: 'intermediate', versionId: 'v2', counts: { verified: 7, inferred: 2, unknown: 5 } });
+    // Classified on clients/transactions and geographical spread: 3.18 and 3.19 are required
+    // (unknown in the example); 3.20 (data losses) is not applicable and not counted.
+    expect(r).toMatchObject({ ok: true, kind: 'intermediate', versionId: 'v2', counts: { verified: 7, inferred: 2, unknown: 7 } });
     const stored = store.get('report:NBOPS-1:v2') as { kind: string; body: Record<string, { value: unknown; evidenceIds: string[] }> };
     expect(stored.kind).toBe('intermediate');
     // 3.1 from the submission record, not the example's value
@@ -362,7 +363,7 @@ describe('save-report-draft: backend fields optional (2.1, 2.2, 2.3, 2.5; 3.1, 3
     expect(stored().incidentReferenceCode.value).toBe('NB-NBOPS-1');
     expect(stored().detectedAt.value).toBe('2026-12-12T08:00:00.000Z');
     expect(stored().classifiedMajorAt.value).toBe('2026-12-12T08:30:00.000Z');
-    expect(stored().classificationCriteria.value).toEqual(['clients-transactions']);
+    expect(stored().classificationCriteria.value).toEqual(['clients-transactions', 'geographical-spread']);
   });
 
   it('when present, whatever their shape, they are overwritten', async () => {
@@ -370,7 +371,7 @@ describe('save-report-draft: backend fields optional (2.1, 2.2, 2.3, 2.5; 3.1, 3
     Object.assign(d, { incidentReferenceCode: 'X-1', detectedAt: null, classifiedMajorAt: { value: 'yesterday' }, classificationCriteria: ['made-up'] });
     expect(await saveReportDraft(inContext({ reportJson: JSON.stringify(d) }), fnContext('acc-9'))).toMatchObject({ ok: true, versionId: 'v1' });
     expect(stored().incidentReferenceCode.value).toBe('NB-NBOPS-1');
-    expect(stored().classificationCriteria.value).toEqual(['clients-transactions']);
+    expect(stored().classificationCriteria.value).toEqual(['clients-transactions', 'geographical-spread']);
   });
 
   it('saves an intermediate draft without 3.1 and 3.15', async () => {

@@ -14,11 +14,13 @@ import type { Submission } from './submission';
 import { validateIntermediateDraft } from './intermediateReport';
 import {
   completeMissingInformation,
+  criterionErrors,
   factOnlyErrors,
   fieldRuleErrors,
   fieldSchema,
   invalid,
   unknownField,
+  withNotApplicable,
   zodErrors,
   type FieldError,
   type ValidationResult,
@@ -42,7 +44,7 @@ export {
   type ReportVersion,
 } from './reportFields';
 export { completeMissingInformation, fieldErrorText, type FieldError, type ValidationResult } from './reportRules';
-import { DISCOVERY_CHOICES, INITIAL_BACKEND_FIELDS, type DraftedBy, type InitialNotification, type ReportBody, type ReportKind, type ReportVersion } from './reportFields';
+import { DISCOVERY_CHOICES, INITIAL_BACKEND_FIELDS, notApplicableFields, type DraftedBy, type InitialNotification, type ReportBody, type ReportKind, type ReportVersion } from './reportFields';
 import { ISO_3166_ALPHA2 } from './iso3166';
 
 /** Fields the backend always sets from the regulatory case; agent values are discarded. */
@@ -81,22 +83,31 @@ export const InitialNotificationSchema = z.object({
 /**
  * What the agent may send: the backend-set fields (2.1, 2.2, 2.3, 2.5) are
  * optional and may hold anything; the backend fills them in or overwrites them.
+ * 2.6 is optional here: required only when 'Geographical spread' was met (criterionErrors).
  */
 const AgentDraftSchema = InitialNotificationSchema.extend({
   incidentReferenceCode: z.unknown().optional(),
   detectedAt: z.unknown().optional(),
   classifiedMajorAt: z.unknown().optional(),
   classificationCriteria: z.unknown().optional(),
+  geographicalSpread: countryCodesField.optional(),
   missingInformation: z.array(z.string()).default([]),
 });
 
 /**
  * JSON Schema of the initial notification for the skill's references/schema.json
- * (kept in sync by a unit test); the backend fields are optional, as the agent may omit them.
+ * (kept in sync by a unit test); the backend fields are optional, as the agent may omit them,
+ * and so is 2.6 (required only when the 'Geographical spread' criterion was met).
  */
 export function reportJsonSchema(): unknown {
   return z.toJSONSchema(
-    InitialNotificationSchema.partial({ incidentReferenceCode: true, detectedAt: true, classifiedMajorAt: true, classificationCriteria: true }),
+    InitialNotificationSchema.partial({
+      incidentReferenceCode: true,
+      detectedAt: true,
+      classifiedMajorAt: true,
+      classificationCriteria: true,
+      geographicalSpread: true,
+    }),
   );
 }
 
@@ -198,8 +209,17 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
   const parsed = AgentDraftSchema.safeParse(parsedJson);
   if (!parsed.success) return invalid(zodErrors(parsed.error, 'initial'));
 
-  const body: InitialNotification = { ...parsed.data, ...backendFields(ctx.regulatoryCase) } as InitialNotification;
-  const errors = [...fieldRuleErrors(body, BACKEND_FIELDS, ctx.evidenceIds), ...discoveryErrors(body.discovery), ...factOnlyErrors(body)];
+  const criteria = ctx.regulatoryCase.classification?.criteria ?? [];
+  const criterionFieldErrors = criterionErrors('initial', parsed.data, criteria);
+  // A required threshold field that is missing cannot be checked further.
+  if (criterionFieldErrors.some((e) => e.problem === 'is missing')) return invalid(criterionFieldErrors);
+  const body = withNotApplicable('initial', { ...parsed.data, ...backendFields(ctx.regulatoryCase) } as InitialNotification, criteria);
+  const errors = [
+    ...criterionFieldErrors,
+    ...fieldRuleErrors(body, [...BACKEND_FIELDS, ...notApplicableFields('initial', criteria).map((f) => f.key)], ctx.evidenceIds),
+    ...discoveryErrors(body.discovery),
+    ...factOnlyErrors(body),
+  ];
   if (errors.length) return invalid(errors);
   return { ok: true, body: { ...body, missingInformation: completeMissingInformation(body) } };
 }
@@ -218,7 +238,8 @@ export interface SkeletonEvidence {
 /**
  * A draft built only from what can be read directly: backend fields from the
  * case and the incident description from the incident evidence item (verified,
- * citing it). Everything else is unknown and listed in missingInformation.
+ * citing it). 2.6 is not applicable unless 'Geographical spread' was met.
+ * Everything else is unknown and listed in missingInformation.
  */
 export function generateSkeleton(c: RegulatoryCase, evidence: SkeletonEvidence[]): InitialNotification {
   const incident = evidence.find((e) => e.source === 'jira-issue');
@@ -237,7 +258,8 @@ export function generateSkeleton(c: RegulatoryCase, evidence: SkeletonEvidence[]
     otherInformation: unknownField(),
     missingInformation: [],
   };
-  return { ...body, missingInformation: completeMissingInformation(body) };
+  const withCriteria = withNotApplicable('initial', body, c.classification?.criteria ?? []);
+  return { ...withCriteria, missingInformation: completeMissingInformation(withCriteria) };
 }
 
 // ---------------------------------------------------------------------------

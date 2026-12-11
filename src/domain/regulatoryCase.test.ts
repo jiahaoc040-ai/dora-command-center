@@ -8,6 +8,7 @@ import {
   parseAwarenessAt,
   validateClassifiedMajorAt,
   validateCriteria,
+  MAJOR_CRITERIA,
   type RegulatoryCase,
 } from './regulatoryCase';
 
@@ -106,11 +107,50 @@ describe('openCase validation', () => {
   });
 });
 
+describe('classification criteria follow Annex II field 2.5 of ITS 2025/302', () => {
+  /** docs/its-2025-302.pdf, Annex II, 2.5 "Choice (multiple)", copied verbatim and in order. */
+  const OFFICIAL_2_5 = [
+    'clients, financial counterparts and transactions affected',
+    'reputational impact',
+    'duration and service downtime',
+    'geographical spread',
+    'data losses',
+    'critical services affected',
+    'economic impact',
+  ];
+
+  it('the seven labels are the official names, in the official order (only the first letter capitalised)', () => {
+    expect(MAJOR_CRITERIA.map((c) => c.label.charAt(0).toLowerCase() + c.label.slice(1))).toEqual(OFFICIAL_2_5);
+    expect(MAJOR_CRITERIA.every((c) => c.label.charAt(0) === c.label.charAt(0).toUpperCase())).toBe(true);
+  });
+
+  it('the ids of stored cases are unchanged; reputational-impact is added', () => {
+    expect(MAJOR_CRITERIA.map((c) => c.id)).toEqual([
+      'clients-transactions',
+      'reputational-impact',
+      'duration-downtime',
+      'geographical-spread',
+      'data-losses',
+      'critical-services',
+      'economic-impact',
+    ]);
+  });
+
+  it('a case can be classified on Reputational impact; criteria are kept in the official order', () => {
+    expect(validateCriteria(['reputational-impact'])).toEqual(['reputational-impact']);
+    expect(validateCriteria(['economic-impact', 'reputational-impact', 'clients-transactions'])).toEqual([
+      'clients-transactions',
+      'reputational-impact',
+      'economic-impact',
+    ]);
+  });
+});
+
 describe('classifyAsMajor validation', () => {
   it('requires at least one known criterion and dedupes', () => {
     expect(() => validateCriteria([])).toThrow(/at least one/);
     expect(() => validateCriteria(undefined)).toThrow(/at least one/);
-    expect(() => validateCriteria(['reputational-impact'])).toThrow(/Unknown/);
+    expect(() => validateCriteria(['reputation'])).toThrow(/Unknown/);
     expect(validateCriteria(['data-losses', 'data-losses'])).toEqual(['data-losses']);
   });
 

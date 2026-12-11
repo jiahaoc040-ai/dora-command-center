@@ -8,7 +8,7 @@
     "evidenceIds": ["E1", "E3"],
     "status": "verified"
   },
-  "classificationCriteria": { "value": ["clients-transactions", "critical-services"], "evidenceIds": [], "status": "verified", "note": "Set from the regulatory case record" },
+  "classificationCriteria": { "value": ["clients-transactions", "geographical-spread", "critical-services"], "evidenceIds": [], "status": "verified", "note": "Set from the regulatory case record" },
   "geographicalSpread": { "value": ["AT", "DE"], "evidenceIds": ["E1"], "status": "verified" },
   "discovery": { "value": "monitoring systems", "evidenceIds": ["E2"], "status": "verified" },
   "originatesFromThirdParty": {

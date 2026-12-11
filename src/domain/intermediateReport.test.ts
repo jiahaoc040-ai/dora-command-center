@@ -364,7 +364,7 @@ describe('threshold fields of a classification criterion (rehearsal: 3.20 filled
       {
         field: '3.20 dataLosses',
         problem: 'is not applicable: the ‘Data losses’ criterion was not met',
-        fix: "3.20 applies only when the 'Data losses' criterion was met; this case was classified on: Clients / transactions affected, Geographical spread, Critical services affected. Leave 3.20 empty (not applicable).",
+        fix: "3.20 applies only when the 'Data losses' criterion was met; this case was classified on: Clients, financial counterparts and transactions affected, Geographical spread, Critical services affected. Leave 3.20 empty (not applicable).",
       },
     ]);
   });

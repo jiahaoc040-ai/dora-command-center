@@ -120,14 +120,16 @@ describe('review flow', () => {
   it('the drafter cannot approve (four-eyes), another user can, and the hash is commented', async () => {
     const v1 = await skeleton();
     expect(v1.status).toBe('draft');
+    // classified on 'Critical services affected' only: 2.6 is not applicable, not unknown
+    expect((v1.body.geographicalSpread as unknown as { status: string }).status).toBe('not-applicable');
 
-    const self = await call<Res>('approveReport', 'acc-drafter', { versionId: 'v1', acknowledgedUnknown: 5 });
+    const self = await call<Res>('approveReport', 'acc-drafter', { versionId: 'v1', acknowledgedUnknown: 4 });
     expect(self).toEqual({ ok: false, error: 'Four-eyes rule: the person who requested this draft cannot approve it.' });
 
     const noAck = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 0 });
-    expect(noAck.error).toMatch(/Acknowledge that 5 fields are unknown/);
+    expect(noAck.error).toMatch(/Acknowledge that 4 fields are unknown/);
 
-    const ok = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    const ok = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 });
     expect(ok.ok).toBe(true);
     expect(ok.warning).toBeUndefined();
     expect(ok.value).toMatchObject({ status: 'approved', approvedBy: 'acc-approver', prevHash: null });
@@ -149,7 +151,7 @@ describe('review flow', () => {
 
   it('verify: intact, then tampered in KVS', async () => {
     await skeleton();
-    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 });
     const verified = await call<{ ok: boolean; value: { verified: boolean; mismatchedFields: string[] } }>('verifyReport', 'acc-x', { versionId: 'v1' });
     expect(verified.value).toMatchObject({ verified: true, mismatchedFields: [] });
 
@@ -167,7 +169,7 @@ describe('review flow', () => {
 
     const v2 = await skeleton();
     expect(v2.versionId).toBe('v2');
-    const a2 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 5 });
+    const a2 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 4 });
     expect(a2.value!.prevHash).toBeNull();
 
     const v3 = await skeleton();
@@ -176,7 +178,7 @@ describe('review flow', () => {
     expect((await call<Res>('approveReport', 'acc-approver', { versionId: 'v2' })).error).toBe(
       'Only the latest version (v3) can be reviewed.',
     );
-    const a3 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v3', acknowledgedUnknown: 5 });
+    const a3 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v3', acknowledgedUnknown: 4 });
     expect(a3.value!.prevHash).toBe(a2.value!.hash);
 
     const panel = (await definitions.get('getPanelData')!({ context: ctx('acc-approver') })) as {
@@ -192,7 +194,7 @@ describe('review flow', () => {
   it('a failed Jira comment does not undo the approval', async () => {
     await skeleton();
     commentStatus = 403;
-    const r = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    const r = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 });
     expect(r.ok).toBe(true);
     expect(r.warning).toMatch(/comment could not be added/);
     expect((store.get('report:NBOPS-1:v1') as Version).status).toBe('approved');
@@ -213,9 +215,9 @@ describe('late submission', () => {
 
   it('approving after the initial deadline needs a reason of at least 20 characters', async () => {
     await skeleton();
-    const none = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    const none = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 });
     expect(none.error).toMatch(/reason for late submission of at least 20 characters/);
-    const short = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5, lateReason: 'too short' });
+    const short = await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4, lateReason: 'too short' });
     expect(short.ok).toBe(false);
   });
 
@@ -224,7 +226,7 @@ describe('late submission', () => {
     const reason = 'Classification data from the vendor arrived after the deadline.';
     const r = await call<Res & { value: { lateSubmissionReason?: string } }>('approveReport', 'acc-approver', {
       versionId: 'v1',
-      acknowledgedUnknown: 5,
+      acknowledgedUnknown: 4,
       lateReason: `  ${reason} `,
     });
     expect(r.ok).toBe(true);
@@ -242,13 +244,13 @@ describe('late submission', () => {
     await skeleton();
     await call<Res>('approveReport', 'acc-approver', {
       versionId: 'v1',
-      acknowledgedUnknown: 5,
+      acknowledgedUnknown: 4,
       lateReason: 'Vendor data arrived after the deadline.',
     });
     await skeleton();
     const r = await call<Res & { value: { lateSubmissionReason?: string } }>('approveReport', 'acc-approver', {
       versionId: 'v2',
-      acknowledgedUnknown: 5,
+      acknowledgedUnknown: 4,
     });
     expect(r.ok).toBe(true);
     expect(r.value!.lateSubmissionReason).toBeUndefined();
@@ -282,7 +284,7 @@ describe('submission to the regulator', () => {
 
   const approveV1 = async () => {
     await skeleton();
-    return (await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 })).value!;
+    return (await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 })).value!;
   };
 
   it('records the submission with its hash on the case, comments, and verify covers it', async () => {
@@ -347,7 +349,7 @@ describe('concurrent case writes (optimistic writeId, one retry)', () => {
 
   it('a draft saved while the submission is written is kept, and the submission too', async () => {
     await skeleton();
-    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 });
     interleave.push(otherDraftLands);
     const r = await call<{ ok: boolean; error?: string }>('submitReport', 'acc-approver', {
       versionId: 'v1',
@@ -361,7 +363,7 @@ describe('concurrent case writes (optimistic writeId, one retry)', () => {
 
   it('a second race in a row: the submission is refused and the other write is left in place', async () => {
     await skeleton();
-    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 });
     const original = structuredClone(caseNow());
     // A second writer working from the original copy lands during the retry.
     const stale = { ...original, reportVersionIds: ['v1', 'v3'], writeId: 'other-2' };
@@ -396,11 +398,11 @@ describe('Edit issue permission (Authorize API, EDIT_ISSUES)', () => {
   it('approve, request changes and mark as submitted are refused without it; nothing is written', async () => {
     await skeleton();
     cannotEdit.add('acc-viewer');
-    expect(await call('approveReport', 'acc-viewer', { versionId: 'v1', acknowledgedUnknown: 5 })).toEqual(FORBIDDEN);
+    expect(await call('approveReport', 'acc-viewer', { versionId: 'v1', acknowledgedUnknown: 4 })).toEqual(FORBIDDEN);
     expect(await call('requestReportChanges', 'acc-viewer', { versionId: 'v1', reason: 'Add Member States' })).toEqual(FORBIDDEN);
     expect((store.get('report:NBOPS-1:v1') as Version).status).toBe('draft');
 
-    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 });
     posted.length = 0;
     expect(
       await call('submitReport', 'acc-viewer', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() }),
@@ -411,8 +413,8 @@ describe('Edit issue permission (Authorize API, EDIT_ISSUES)', () => {
 
   it('a user with the permission is allowed (the four-eyes rule still applies to approval)', async () => {
     await skeleton();
-    expect((await call<Res>('approveReport', 'acc-drafter', { versionId: 'v1', acknowledgedUnknown: 5 })).error).toMatch(/Four-eyes/);
-    expect((await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 })).ok).toBe(true);
+    expect((await call<Res>('approveReport', 'acc-drafter', { versionId: 'v1', acknowledgedUnknown: 4 })).error).toMatch(/Four-eyes/);
+    expect((await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 })).ok).toBe(true);
   });
 });
 
@@ -427,7 +429,7 @@ describe('late reason at submission', () => {
     await skeleton();
     await call<Res>('approveReport', 'acc-approver', {
       versionId: 'v1',
-      acknowledgedUnknown: 5,
+      acknowledgedUnknown: 4,
       lateReason: 'Rollback took priority over reporting.',
     });
     const r = await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() });
@@ -466,7 +468,7 @@ describe('intermediate report flow', () => {
   it('initial submitted -> intermediate skeleton (3.1 from the submission) -> approved in the same chain -> submitted', async () => {
     const initial = (await skeleton()) as V;
     expect(initial.kind).toBe('initial');
-    const v1 = (await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 })).value!;
+    const v1 = (await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 })).value!;
 
     // Before the initial submission a new draft is still an initial notification.
     expect(((await call<Res>('getReport', 'acc-x')).value as V).kind).toBe('initial');
@@ -527,7 +529,7 @@ describe('intermediate report flow', () => {
 
   it('"newest approved" is checked per report kind', async () => {
     await skeleton();
-    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 4 });
     await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R-1', submittedAt: new Date().toISOString() });
     await skeleton();
     await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 13 });

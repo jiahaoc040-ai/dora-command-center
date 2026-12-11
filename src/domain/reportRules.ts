@@ -3,7 +3,8 @@
  * missingInformation), used by report.ts and intermediateReport.ts.
  */
 import { z } from 'zod';
-import { fieldOf, fieldsFor, isFactOnly, type ReportBody, type ReportField, type ReportKind } from './reportFields';
+import { MAJOR_CRITERIA } from './regulatoryCase';
+import { fieldOf, fieldsFor, isFactOnly, notApplicableFields, type ReportBody, type ReportField, type ReportKind } from './reportFields';
 
 export const fieldSchema = <T extends z.ZodTypeAny>(value: T) =>
   z.object({
@@ -181,4 +182,57 @@ export function completeMissingInformation(body: ReportBody): string[] {
     if (!out.some((m) => mentions(m, f))) push(`${f.label} (Annex I ${f.annex}): not supported by collected evidence`);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Criterion-dependent fields (Annex II "Yes, if '…' criterion is met")
+// ---------------------------------------------------------------------------
+
+const criterionLabel = (id: string): string => MAJOR_CRITERIA.find((c) => c.id === id)?.label ?? id;
+
+const criteriaText = (criteria: ReadonlyArray<string>): string =>
+  criteria.length ? criteria.map(criterionLabel).join(', ') : 'no criteria';
+
+/** The empty field the backend stores for a threshold field whose criterion was not met. */
+export const notApplicableField = (criterion: string): ReportField => ({
+  value: null,
+  evidenceIds: [],
+  status: 'not-applicable',
+  note: `The ‘${criterionLabel(criterion)}’ classification criterion was not met`,
+});
+
+/**
+ * Threshold fields (2.6, 3.18-3.20): when their criterion is not among the
+ * case's criteria they must be left out (or empty); when it is, they are
+ * required like any field.
+ */
+export function criterionErrors(kind: ReportKind, sent: object, criteria: ReadonlyArray<string>): FieldError[] {
+  const errors: FieldError[] = [];
+  for (const f of fieldsFor(kind)) {
+    if (!f.criterion) continue;
+    const field = (sent as Record<string, ReportField<unknown> | undefined>)[f.key];
+    const met = criteria.includes(f.criterion);
+    if (!met && field && field.value !== null && field.value !== undefined) {
+      errors.push({
+        field: `${f.annex} ${f.key}`,
+        problem: `is not applicable: the ‘${criterionLabel(f.criterion)}’ criterion was not met`,
+        fix: `${f.annex} applies only when the '${criterionLabel(f.criterion)}' criterion was met; this case was classified on: ${criteriaText(criteria)}. Leave ${f.annex} empty (not applicable).`,
+      });
+    }
+    if (met && !field) {
+      errors.push({
+        field: `${f.annex} ${f.key}`,
+        problem: 'is missing',
+        fix: `The ‘${criterionLabel(f.criterion)}’ criterion was met, so ${f.annex} is required. Add the field as { "value", "evidenceIds", "status" }; if the evidence does not support a value, use status "unknown" with value null and evidenceIds [].`,
+      });
+    }
+  }
+  return errors;
+}
+
+/** Sets the threshold fields of criteria the case was not classified on to not-applicable. */
+export function withNotApplicable<T extends ReportBody>(kind: ReportKind, body: T, criteria: ReadonlyArray<string>): T {
+  const out = { ...body } as unknown as Record<string, ReportField<unknown>>;
+  for (const f of notApplicableFields(kind, criteria)) out[f.key] = notApplicableField(f.criterion!);
+  return out as unknown as T;
 }
