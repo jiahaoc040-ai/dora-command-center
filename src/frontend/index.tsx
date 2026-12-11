@@ -45,6 +45,8 @@ import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
 import {
   backendSourceText,
+  DURATION_FIELD_KEYS,
+  durationText,
   fieldOf,
   INTERMEDIATE_ANNEX,
   isCountryCodeList,
@@ -673,6 +675,7 @@ const fieldValueText = (
 ): string => {
   if (value === null || value === undefined) return '—';
   if (TIME_FIELD_KEYS.has(key) && typeof value === 'string') return fmt(value);
+  if (DURATION_FIELD_KEYS.has(key) && typeof value === 'string') return durationText(value);
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (typeof value === 'number') return key.endsWith('Percent') ? `${value} %` : value.toLocaleString('en-US');
   if (Array.isArray(value)) {

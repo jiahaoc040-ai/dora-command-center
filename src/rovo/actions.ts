@@ -156,7 +156,12 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
     }
     const validated = validateReportDraft(
       reportJson,
-      { regulatoryCase: c.value, evidenceIds: new Set(ev.value.items.map((e) => e.id)), initialSubmission },
+      {
+        regulatoryCase: c.value,
+        evidenceIds: new Set(ev.value.items.map((e) => e.id)),
+        evidenceText: new Map(ev.value.items.map((e) => [e.id, `${e.title}\n${e.excerpt}`])),
+        initialSubmission,
+      },
       requestedKind,
     );
     if (!validated.ok) {

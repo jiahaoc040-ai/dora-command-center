@@ -176,14 +176,14 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
   { annex: '3.1', key: 'competentAuthorityReference', label: 'Incident reference code provided by the competent authority', type: 'Alphanumeric' },
   { annex: '3.2', key: 'occurredAt', label: 'Date and time of occurrence of the major ICT-related incident', type: 'ISO 8601 UTC' },
   { annex: '3.3', key: 'recoveredAt', label: 'Date and time when services, activities or operations have been recovered', type: 'ISO 8601 UTC' },
-  { annex: '3.4', key: 'clientsAffected', label: 'Number of clients affected', type: 'Numerical integer' },
-  { annex: '3.5', key: 'clientsAffectedPercent', label: 'Percentage of clients affected', type: 'Percentage' },
-  { annex: '3.6', label: 'Number of financial counterparts affected', type: 'Numerical integer' },
-  { annex: '3.7', label: 'Percentage of financial counterparts affected', type: 'Percentage' },
+  { annex: '3.4', key: 'clientsAffected', label: 'Number of clients affected', type: 'Numerical integer', inferenceAllowed: false },
+  { annex: '3.5', key: 'clientsAffectedPercent', label: 'Percentage of clients affected', type: 'Percentage', inferenceAllowed: false },
+  { annex: '3.6', label: 'Number of financial counterparts affected', type: 'Numerical integer', inferenceAllowed: false },
+  { annex: '3.7', label: 'Percentage of financial counterparts affected', type: 'Percentage', inferenceAllowed: false },
   { annex: '3.8', label: 'Impact on relevant clients or financial counterparts', type: 'Boolean', inferenceAllowed: false },
-  { annex: '3.9', key: 'transactionsAffected', label: 'Number of affected transactions', type: 'Numerical integer' },
-  { annex: '3.10', key: 'transactionsAffectedPercent', label: 'Percentage of affected transactions', type: 'Percentage' },
-  { annex: '3.11', key: 'transactionsValue', label: 'Value of affected transactions', type: 'Monetary' },
+  { annex: '3.9', key: 'transactionsAffected', label: 'Number of affected transactions', type: 'Numerical integer', inferenceAllowed: false },
+  { annex: '3.10', key: 'transactionsAffectedPercent', label: 'Percentage of affected transactions', type: 'Percentage', inferenceAllowed: false },
+  { annex: '3.11', key: 'transactionsValue', label: 'Value of affected transactions', type: 'Monetary', inferenceAllowed: false },
   {
     annex: '3.12',
     label: 'Information on whether the numbers are actual or estimates, or whether there has not been any impact',
@@ -350,4 +350,16 @@ export function backendSourceText(kind: ReportKind, key: string, field: ReportFi
     return submitted ? `Source: submission v${kindVersionNumber(submitted, 'initial', kinds)}` : 'Source: submission record';
   }
   return null;
+}
+
+/** Fields stored as DD:HH:MM (3.15, 3.16). */
+export const DURATION_FIELD_KEYS: ReadonlySet<string> = new Set(['duration', 'serviceDowntime']);
+
+/** "00:01:38" -> "1 h 38 min (00:01:38)"; zero parts are left out; any other text is returned as it is. */
+export function durationText(ddhhmm: string): string {
+  const m = /^(\d{2,}):(\d{2}):(\d{2})$/.exec(ddhhmm);
+  if (!m) return ddhhmm;
+  const [d, h, min] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const parts = [d ? `${d} d` : '', h ? `${h} h` : '', min ? `${min} min` : ''].filter(Boolean);
+  return `${parts.length ? parts.join(' ') : '0 min'} (${ddhhmm})`;
 }

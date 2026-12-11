@@ -110,6 +110,8 @@ export interface ReportContext {
   evidenceIds: ReadonlySet<string>;
   /** First submission of the initial notification; required for intermediate drafts. */
   initialSubmission?: Submission | null;
+  /** Evidence id -> title and excerpt (intermediate quantity reuse check). */
+  evidenceText?: ReadonlyMap<string, string>;
 }
 
 /** Values the backend owns, from the regulatory case. */
@@ -188,6 +190,7 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
     return validateIntermediateDraft(withKind, {
       evidenceIds: ctx.evidenceIds,
       initialSubmission: ctx.initialSubmission ?? null,
+      ...(ctx.evidenceText ? { evidenceText: ctx.evidenceText } : {}),
     });
   }
 

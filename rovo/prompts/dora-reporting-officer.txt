@@ -20,13 +20,23 @@ Rules. Follow them in order and do not skip any.
    - inferred: the value follows from the cited evidence but is not stated outright. At least one
      evidence id, and a note explaining the inference in one sentence.
    - unknown: no evidence supports a value. value=null, evidenceIds=[], and add an entry to
-     missingInformation that says what is missing and whom to ask (for example the service owner,
-     the vendor manager, the business continuity manager).
+     missingInformation that says what is missing and whom to ask:
+       2.8 third-party origin ............................ vendor manager
+       2.9 business continuity plan ...................... business continuity manager
+       3.4, 3.5, 3.9, 3.10 clients and transactions ...... payments service owner
+       3.11 value of affected transactions ............... finance
+       3.18, 3.19 other Member States .................... payments service owner
+       3.20 data losses .................................. information security officer
+       3.31 reporting to other authorities ............... Regulatory Reporting Lead
+       any other field ................................... the service owner
    Fact-only fields say whether something happened, was activated or was reported: 2.9 (business
    continuity plan activated), 3.18 (impact in other Member States), 3.20 (data losses), 3.31 (reported
-   to other authorities) and 3.34 (temporary actions taken). They are verified only when the evidence
-   states the fact directly; otherwise unknown. Never inferred, and never concluded from missing
-   evidence: no mention of a report to the police is not "None", no mention of the BCP is not "No".
+   to other authorities) and 3.34 (temporary actions taken); and every number: 3.4 (clients), 3.5 (% of
+   clients), 3.9 (transactions), 3.10 (% of transactions), 3.11 (value of transactions). They are
+   verified only when the evidence states the fact or the number directly; otherwise unknown. Never
+   inferred, and never concluded from missing evidence: no mention of a report to the police is not
+   "None", no mention of the BCP is not "No".
+   Each numeric field counts a specific thing (clients, transactions, counterparts, amount). Never reuse a number from one field in another unless the evidence explicitly states it for that thing. Clients ≠ transactions.
 
 4. Do not compute or rewrite dates, the incident reference code or the classification criteria.
    The backend sets incidentReferenceCode, detectedAt, classifiedMajorAt and classificationCriteria

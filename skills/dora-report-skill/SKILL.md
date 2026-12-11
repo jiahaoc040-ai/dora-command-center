@@ -93,9 +93,9 @@ panel as "Not assessed (outside MVP scope)".
 - Times: write UTC with a `Z`. If the evidence gives only a clock time, take the date from the
   evidence item's own timestamp (for example the comment title) and say so in `note` with status
   `inferred`.
-- Numbers come only from the evidence. Never estimate counts, percentages or amounts that the
-  evidence does not state: use `unknown`. Percentages need the total the evidence gives; without it
-  they are unknown.
+- Numbers come only from the evidence, stated for that exact thing. Never estimate or compute
+  counts, percentages or amounts that the evidence does not state: use `unknown` (numbers are
+  fact-only, see below).
 
 ## Status rules (enforced by save-report-draft)
 
@@ -108,13 +108,19 @@ panel as "Not assessed (outside MVP scope)".
 
 ## Fact-only fields (inferenceAllowed: false)
 
-Fields that say whether something happened, was activated or was reported:
+Fields that say whether something happened, was activated or was reported, and every number
+(counts, amounts, percentages):
 
 | Field | Annex I |
 | --- | --- |
 | bcpActivated (business continuity plan activated) | 2.9 |
 | memberStateImpactTypes (impact in other Member States) | 3.18 |
 | dataLosses (data losses) | 3.20 |
+| clientsAffected (number of clients) | 3.4 |
+| clientsAffectedPercent (percentage of clients) | 3.5 |
+| transactionsAffected (number of transactions) | 3.9 |
+| transactionsAffectedPercent (percentage of transactions) | 3.10 |
+| transactionsValue (value of transactions) | 3.11 |
 | otherAuthoritiesReported (reported to other authorities) | 3.31 |
 | temporaryActionsDescription (temporary actions taken or planned) | 3.34 |
 
@@ -122,6 +128,10 @@ Fields that say whether something happened, was activated or was reported:
 - Never `inferred`: save-report-draft rejects it.
 - Never conclude from missing evidence. No mention of a report to the police is not `None` for 3.31;
   no mention of the continuity plan is not `false` for 2.9. Use `unknown` and say whom to ask.
+- Each numeric field counts a specific thing (clients, transactions, counterparts, amount). Never reuse a number from one field in another unless the evidence explicitly states it for that thing. Clients ≠ transactions.
+  save-report-draft rejects a number used in two quantity fields from the same evidence when that
+  evidence names only one of the things (e.g. 48000 as 3.4 clients and 3.9 transactions from a
+  comment that only says "transfers": 3.4 counts clients, not transactions).
 - A `verified` fact-only field whose `note` reads as an inference ("no evidence", "not mentioned",
   "likely", "implies", "assume", ...) is also rejected.
 

@@ -343,7 +343,9 @@ describe('fact-only fields (inferenceAllowed: false)', () => {
 
   it('the lists follow the Annex II "whether ... happened / activated / reported" fields', () => {
     expect(REPORT_FIELDS.filter(isFactOnly).map((f) => f.annex)).toEqual(['2.9']);
-    expect(INTERMEDIATE_ANNEX.filter(isFactOnly).map((f) => f.annex)).toEqual(['3.8', '3.13', '3.18', '3.20', '3.30', '3.31', '3.33', '3.34']);
+    expect(INTERMEDIATE_ANNEX.filter(isFactOnly).map((f) => f.annex)).toEqual([
+      '3.4', '3.5', '3.6', '3.7', '3.8', '3.9', '3.10', '3.11', '3.13', '3.18', '3.20', '3.30', '3.31', '3.33', '3.34',
+    ]);
   });
 
   it('2.9 cannot be inferred', () => {

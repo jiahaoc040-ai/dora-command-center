@@ -11,7 +11,7 @@ import {
 } from './intermediateReport';
 import { classifyAsMajor, openCase, type RegulatoryCase } from './regulatoryCase';
 import { statusCounts, validateReportDraft, type IntermediateReport } from './report';
-import { INTERMEDIATE_ANNEX, INTERMEDIATE_FIELDS } from './reportFields';
+import { durationText, INTERMEDIATE_ANNEX, INTERMEDIATE_FIELDS } from './reportFields';
 import type { Submission } from './submission';
 
 const entity = { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' };
@@ -267,5 +267,72 @@ describe('fact-only fields in the intermediate report', () => {
       (d as Record<string, unknown>)[key] = { value, evidenceIds: ['E1'], status: 'inferred', note: 'From E1.' };
       expect(errorsOf(validateReportDraft(d, ctx()))).toEqual([expect.stringMatching(new RegExp(`^3\\.\\d+ ${key}: is fact-only`))]);
     }
+  });
+});
+
+describe('quantity fields (rehearsal: 48,000 transactions reported as 3.4 clients)', () => {
+  // E1 states transfers only; E4 states both clients and transactions.
+  const evidenceText = new Map([
+    ['E1', 'Incident NBOPS-20\nAbout 48,000 SEPA Instant transfers were rejected between 09:12 and 10:50.'],
+    ['E2', 'Rollback done'],
+    ['E3', 'Pool exhausted'],
+    ['E4', 'Impact summary\n48,000 customers and 48,000 transactions were affected.'],
+  ]);
+  const withText = () => ({ ...ctx(), evidenceText });
+
+  it('3.4 inferred is rejected (numbers are fact-only)', () => {
+    const d = agentDraft();
+    d.clientsAffected = { value: 48000, evidenceIds: ['E1'], status: 'inferred', note: 'Each rejected transfer is one client.' };
+    expect(errorsOf(validateReportDraft(d, ctx()))).toEqual(['3.4 clientsAffected: is fact-only: it cannot be inferred']);
+  });
+
+  it('3.4 with the same value and evidence as 3.9, when the evidence only states transactions, is rejected', () => {
+    const d = agentDraft();
+    d.clientsAffected = { value: 48000, evidenceIds: ['E1'], status: 'verified' };
+    const r = validateReportDraft(d, withText());
+    if (r.ok) throw new Error('expected SCHEMA_INVALID');
+    expect(r.fieldErrors).toEqual([
+      {
+        field: '3.4 clientsAffected',
+        problem:
+          'has the same value as 3.9 transactionsAffected (48000) from the same evidence (E1), which mentions transactions but not clients',
+        fix: '3.4 counts clients, not transactions; the evidence only states transactions. Use status "unknown" with value null and evidenceIds [] for 3.4, and say in missingInformation whom to ask.',
+      },
+    ]);
+  });
+
+  it('3.9 verified alone passes; the same number for clients passes when the evidence states clients too', () => {
+    expect(validateReportDraft(agentDraft(), withText()).ok).toBe(true);
+    const d = agentDraft();
+    d.clientsAffected = { value: 48000, evidenceIds: ['E4'], status: 'verified' };
+    d.transactionsAffected = { value: 48000, evidenceIds: ['E4'], status: 'verified' };
+    expect(validateReportDraft(d, withText()).ok).toBe(true);
+  });
+
+  it('durations are shown as "1 h 38 min (00:01:38)"; the JSON keeps DD:HH:MM', () => {
+    expect(durationText('00:01:38')).toBe('1 h 38 min (00:01:38)');
+    expect(durationText('00:00:45')).toBe('45 min (00:00:45)');
+    expect(durationText('02:03:00')).toBe('2 d 3 h (02:03:00)');
+    expect(durationText('00:00:00')).toBe('0 min (00:00:00)');
+    expect(durationText('n/a')).toBe('n/a');
+    expect(bodyOf(validateReportDraft(agentDraft(), ctx())).serviceDowntime.value).toBe('00:01:38');
+  });
+});
+
+describe('prompt and skill rules for numbers', () => {
+  const root = join(__dirname, '..', '..');
+  const prompt = readFileSync(join(root, 'rovo', 'prompts', 'dora-reporting-officer.txt'), 'utf8').replace(/\s+/g, ' ');
+  const skill = readFileSync(join(root, 'skills', 'dora-report-skill', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+  const RULE =
+    'Each numeric field counts a specific thing (clients, transactions, counterparts, amount). Never reuse a number from one field in another unless the evidence explicitly states it for that thing. Clients ≠ transactions.';
+
+  it('both state the numeric field rule verbatim', () => {
+    expect(prompt).toContain(RULE);
+    expect(skill).toContain(RULE);
+  });
+
+  it('the prompt sends 3.31 questions to the Regulatory Reporting Lead and lists the numbers as fact-only', () => {
+    expect(prompt).toMatch(/3\.31 reporting to other authorities \.+ Regulatory Reporting Lead/);
+    expect(prompt).toContain('3.4 (clients), 3.5 (% of clients), 3.9 (transactions), 3.10 (% of transactions), 3.11 (value of transactions)');
   });
 });

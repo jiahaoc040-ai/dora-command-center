@@ -508,3 +508,20 @@ describe('save-report-draft: fact-only fields (rehearsal: 3.31 "None" inferred w
     });
   });
 });
+
+describe('save-report-draft: quantity reuse (rehearsal)', () => {
+  it('48,000 transfers as both 3.4 clients and 3.9 transactions from the same comment: not saved', async () => {
+    store.set('case:NBOPS-1', { ...classifiedCase, reportVersionIds: ['v1'], submissions: [initialSubmission] });
+    store.set('evidence:NBOPS-1', {
+      ...evidence,
+      items: evidence.items.map((i) => (i.id === 'E2' ? { ...i, excerpt: 'About 48,000 SEPA Instant transfers were rejected.' } : i)),
+    });
+    const d = JSON.parse(intermediateExample);
+    d.clientsAffected = { value: 48000, evidenceIds: ['E2'], status: 'verified' };
+    d.transactionsAffected = { value: 48000, evidenceIds: ['E2'], status: 'verified' };
+    const r = await saveReportDraft(inContext({ reportJson: JSON.stringify(d), kind: 'intermediate' }), fnContext('acc-9'));
+    expect(r).toMatchObject({ ok: false, errorCode: 'SCHEMA_INVALID', fieldErrors: [{ field: '3.4 clientsAffected' }] });
+    expect((r as { fieldErrors: Array<{ fix: string }> }).fieldErrors[0].fix).toMatch(/^3\.4 counts clients, not transactions; the evidence only states transactions\./);
+    expect(store.has('report:NBOPS-1:v2')).toBe(false);
+  });
+});

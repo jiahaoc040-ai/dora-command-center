@@ -8,12 +8,13 @@ import {
   DATA_LOSS_TYPES,
   INCIDENT_TYPES,
   INTERMEDIATE_BACKEND_FIELD_KEYS,
+  type IntermediateFieldKey,
   MEMBER_STATE_IMPACT_TYPES,
   OTHER_AUTHORITIES,
   type IntermediateReport,
   type ReportField,
 } from './reportFields';
-import { completeMissingInformation, factOnlyErrors, fieldRuleErrors, fieldSchema, invalid, unknownField, zodErrors, type ValidationResult } from './reportRules';
+import { completeMissingInformation, factOnlyErrors, type FieldError, fieldRuleErrors, fieldSchema, invalid, unknownField, zodErrors, type ValidationResult } from './reportRules';
 import type { Submission } from './submission';
 
 /** Fields the backend always sets; agent values are discarded. */
@@ -131,6 +132,8 @@ export function withIntermediateBackendFields(body: IntermediateReport, initial:
 export interface IntermediateContext {
   /** Ids in the case's evidence registry (E1, E2...). */
   evidenceIds: ReadonlySet<string>;
+  /** Evidence id -> title and excerpt, for the quantity reuse check (skipped without it). */
+  evidenceText?: ReadonlyMap<string, string>;
   /** The first submission of the initial notification; required. */
   initialSubmission: Submission | null;
 }
@@ -159,8 +162,52 @@ export function validateIntermediateDraft(parsedJson: unknown, ctx: Intermediate
       fix: 'Check 3.2 and 3.3 against the cited evidence; if either is not stated, use status "unknown" with value null and evidenceIds [].',
     });
   }
+  errors.push(...quantityReuseErrors(body, ctx.evidenceText));
   if (errors.length) return invalid(errors);
   return { ok: true, body: { ...body, missingInformation: completeMissingInformation(body) } };
+}
+
+// ---------------------------------------------------------------------------
+// Quantity reuse (second line of defence)
+// ---------------------------------------------------------------------------
+
+/** What each quantity field counts, and the words evidence uses for it. */
+const QUANTITIES: ReadonlyArray<{ key: IntermediateFieldKey; annex: string; thing: string; words: RegExp }> = [
+  { key: 'clientsAffected', annex: '3.4', thing: 'clients', words: /\b(clients?|customers?|cardholders?|account holders?|users?)\b/i },
+  { key: 'clientsAffectedPercent', annex: '3.5', thing: 'clients', words: /\b(clients?|customers?|cardholders?|account holders?|users?)\b/i },
+  { key: 'transactionsAffected', annex: '3.9', thing: 'transactions', words: /\b(transactions?|transfers?|payments?)\b/i },
+  { key: 'transactionsAffectedPercent', annex: '3.10', thing: 'transactions', words: /\b(transactions?|transfers?|payments?)\b/i },
+  { key: 'transactionsValue', annex: '3.11', thing: 'an amount', words: /(€|\$|£|\b(EUR|USD|GBP|amount|value|worth)\b)/i },
+];
+
+/**
+ * A quantity field with the same value as another quantity field, citing the
+ * same evidence, where that evidence names only the other field's thing (e.g.
+ * 48,000 as both 3.4 clients and 3.9 transactions, from a comment that only
+ * says "transfers"): the number was reused for the wrong thing.
+ */
+export function quantityReuseErrors(body: IntermediateReport, evidenceText?: ReadonlyMap<string, string>): FieldError[] {
+  if (!evidenceText) return [];
+  const errors: FieldError[] = [];
+  for (const a of QUANTITIES) {
+    for (const b of QUANTITIES) {
+      if (a.thing === b.thing) continue;
+      const fa = body[a.key];
+      const fb = body[b.key];
+      if (fa.value === null || fa.value !== fb.value) continue;
+      const shared = fa.evidenceIds.filter((id) => fb.evidenceIds.includes(id));
+      if (shared.length === 0) continue;
+      const text = shared.map((id) => evidenceText.get(id) ?? '').join('\n');
+      if (b.words.test(text) && !a.words.test(text)) {
+        errors.push({
+          field: `${a.annex} ${a.key}`,
+          problem: `has the same value as ${b.annex} ${b.key} (${String(fa.value)}) from the same evidence (${shared.join(', ')}), which mentions ${b.thing} but not ${a.thing}`,
+          fix: `${a.annex} counts ${a.thing}, not ${b.thing}; the evidence only states ${b.thing}. Use status "unknown" with value null and evidenceIds [] for ${a.annex}, and say in missingInformation whom to ask.`,
+        });
+      }
+    }
+  }
+  return errors;
 }
 
 /** JSON Schema for the skill's references/intermediate-schema.json (kept in sync by a unit test). */

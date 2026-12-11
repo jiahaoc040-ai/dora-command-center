@@ -220,14 +220,23 @@ they are shown as stored and their approval hashes do not change.
 
 Fact-only fields (`inferenceAllowed: false` in `src/domain/reportFields.ts`): fields that say
 whether something happened, was activated or was reported, per the Annex II descriptions. In the
-MVP: 2.9, 3.18, 3.20, 3.31, 3.34; outside the MVP, marked in the panel only: 3.8, 3.13, 3.30, 3.33.
+MVP: 2.9, 3.18, 3.20, 3.31, 3.34 and every number (3.4, 3.5, 3.9, 3.10, 3.11: counts, percentages,
+amounts); outside the MVP, marked in the panel only: 3.6, 3.7, 3.8, 3.13, 3.30, 3.33.
 2.8 (originates from a third party) stays inferable: a positive inference from the evidence (e.g.
 an internal configuration change) is accepted. save-report-draft rejects a fact-only field with
 status `inferred`, and a `verified` one whose note reads as an inference (`INFERENCE_NOTE` in
 `src/domain/reportRules.ts`: "no evidence", "not mentioned", "likely", "implies", ...). The panel
 marks them `fact-only`. Backend-set fields show their source instead of evidence ids: "Source:
 regulatory case record" (2.1, 2.2, 2.3, 2.5), "Source: submission v{n}" (3.1), "Computed:
-recovery − occurrence" (3.15).
+recovery − occurrence" (3.15). Durations (3.15, 3.16) are shown as "1 h 38 min (00:01:38)"; the
+JSON keeps `DD:HH:MM`.
+
+Quantity reuse check (second line of defence, `quantityReuseErrors` in
+`src/domain/intermediateReport.ts`): when two quantity fields that count different things (3.4 / 3.5
+clients, 3.9 / 3.10 transactions, 3.11 amount) have the same value and cite the same evidence, and
+that evidence's title and excerpt name only the other thing (e.g. "transfers" but no
+"clients"/"customers"), save-report-draft rejects the field with "3.4 counts clients, not
+transactions; the evidence only states transactions".
 
 ### Rovo: DORA Reporting Officer
 
