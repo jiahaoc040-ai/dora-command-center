@@ -25,8 +25,8 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   "Relates" (their "NBOPS-1" is replaced with the new incident key by `PUT /rest/api/3/issue/{key}`;
   a failure is a warning; PAY-1 and PAY-2 moved to a Done-category status when the
   workflow offers a transition, otherwise a warning; PAY-3 stays), and the four timeline comments.
-  Texts are the NovaBank originals (`src/domain/demoScenario.ts`); every `HH:MM UTC` is generated
-  from the load time (outage start -108 min, alert -105, DB pool exhausted -95, declared major -80,
+  Texts are the NovaBank originals (`src/domain/demoScenario.ts`); every time is written with its date,
+  `YYYY-MM-DD HH:MM UTC` (so the agent can mark 3.2 and 3.3 verified), generated from the load time (outage start -108 min, alert -105, DB pool exhausted -95, declared major -80,
   rollback/recovery -10). If Confluence answers, the user can pick a space for the three pages
   (Runbook: payment-gateway Degradation, Service Overview: SEPA Instant Payments, ICT Incident
   Classification Policy (DORA)), each labelled `dora-demo`. When the space already has a page with
@@ -210,9 +210,10 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 | 3.35 | Indicators of compromise | Alphanumeric | Not assessed (outside MVP scope) |
 
 Initial notification (2.1-2.10): the numbers match Annex I, and the panel uses the official
-names. Known gaps: Annex II defines 2.6 as a choice of ISO 3166 alpha-2 country codes and 2.7 as
-a choice list (IT Security, staff, …, monitoring systems, other); the MVP stores them as free text
-lists / text.
+names. New drafts follow Annex II for 2.6 (an array of ISO 3166-1 alpha-2 codes, checked against the
+full list in `src/domain/iso3166.ts`, shown "DE, FR, NL") and 2.7 (one value of the Annex II list;
+`other` needs `otherSpecification`, shown "other: …"). Versions saved before keep their stored text:
+they are shown as stored and their approval hashes do not change.
 
 ### Rovo: DORA Reporting Officer
 
@@ -305,6 +306,7 @@ one-atlas-wmok, all with `--environment "${FORGE_ENV:-development}"`
 | `src/domain/report.ts` | initial notification schema (zod), validation entry point by kind, backend overwrite, skeleton, versions |
 | `src/domain/intermediateReport.ts` | intermediate report schema (zod), 3.1 / 3.15 backend fields, skeleton |
 | `src/domain/reportRules.ts` | status rules and missing information shared by both kinds |
+| `src/domain/iso3166.ts` | ISO 3166-1 alpha-2 codes for 2.6 (backend validation only) |
 | `src/domain/reportFields.ts` | report types, Annex I field catalogue and choice values (no zod, used by the panel) |
 | `src/domain/submission.ts` | submission rules, per-kind deadlines, next report stage |
 | `docs/its-2025-302.pdf` | Commission Implementing Regulation (EU) 2025/302, the official text the fields follow |

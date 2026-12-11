@@ -145,6 +145,14 @@ describe('approveVersion / verifyVersion', () => {
     expect(approved.hash).toBe(certificateHash({ ...input(), prevHash: prev }));
   });
 
+  it('a version approved before 2.6/2.7 followed Annex II keeps verifying (the body is not re-validated)', () => {
+    const old = structuredClone(draft);
+    (old.body as InitialNotification).geographicalSpread = { value: ['Germany', 'France'], evidenceIds: ['E1'], status: 'verified' };
+    (old.body as InitialNotification).discovery = { value: 'Monitoring alert', evidenceIds: ['E1'], status: 'verified' };
+    const approved = approveVersion(old, 'acc-approver', '2026-12-10T11:00:00.000Z', prev);
+    expect(verifyVersion(structuredClone(approved), prev).verified).toBe(true);
+  });
+
   it('first approved version has prevHash null', () => {
     const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', null);
     expect(approved.prevHash).toBeNull();

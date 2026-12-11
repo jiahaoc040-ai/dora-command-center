@@ -35,11 +35,18 @@ Every field is an object `{ "value", "evidenceIds", "status", "note"? }`.
 | classifiedMajorAt | 2.3 | string | backend (case record) |
 | description | 2.4 | string | you |
 | classificationCriteria | 2.5 | string[] | backend (case record) |
-| geographicalSpread | 2.6 | string[] (Member States) | you |
-| discovery | 2.7 | string | you |
+| geographicalSpread | 2.6 | string[] of ISO 3166-1 alpha-2 country codes in upper case, e.g. `["DE", "FR"]` | you |
+| discovery | 2.7 | one of: `IT Security`, `staff`, `internal audit`, `external audit`, `clients`, `financial counterparts`, `third-party provider`, `attacker`, `monitoring systems`, `authority/agency/ law enforcement body`, `other` | you |
 | originatesFromThirdParty | 2.8 | boolean | you |
 | bcpActivated | 2.9 | boolean | you |
 | otherInformation | 2.10 | string | you |
+
+- 2.6: country codes only (`DE`, not `Germany` or `de`), one per affected Member State.
+- 2.7: copy the value exactly as listed (Annex II), including the space in
+  `authority/agency/ law enforcement body`. With `other`, add `"otherSpecification"` to the field
+  object with a one-sentence description, e.g.
+  `{ "value": "other", "otherSpecification": "Reported by a journalist", "evidenceIds": ["E4"], "status": "verified" }`.
+  Send `otherSpecification` only with `other`.
 
 The backend overwrites the four backend fields from the case record. You may omit them or copy
 them from `get-case-context`; do not compute dates yourself.

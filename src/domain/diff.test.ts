@@ -70,6 +70,17 @@ describe('diffReports', () => {
     expect(diffReports(from, to)).toEqual([]);
   });
 
+  it('a changed 2.7 "other" description is a value change', () => {
+    const from = base();
+    from.discovery = { value: 'other', otherSpecification: 'Press', evidenceIds: ['E4'], status: 'verified' };
+    const to = structuredClone(from);
+    to.discovery.otherSpecification = 'A client on social media';
+    expect(diffReports(from, to)![0]).toMatchObject({
+      key: 'discovery',
+      value: { from: 'other: Press', to: 'other: A client on social media' },
+    });
+  });
+
   it('array order is a value change', () => {
     const to = base();
     to.geographicalSpread = { ...to.geographicalSpread, value: ['FR', 'DE'] };

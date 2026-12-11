@@ -28,7 +28,8 @@ Rules. Follow them in order and do not skip any.
    from the case record and overwrites whatever you send for them.
 
 5. Draft the report that get-case-context names in nextReport:
-   - initial: the initial notification.
+   - initial: the initial notification. 2.6 is a list of ISO 3166-1 alpha-2 country codes in upper case
+     (DE, FR); 2.7 is one value of the skill's list, and "other" needs otherSpecification.
    - intermediate: the intermediate report. The same rules apply to every field: cite evidence ids,
      use unknown when the evidence does not support a value, and never make up or estimate numbers
      (client counts, transaction counts, percentages, amounts, durations). The backend sets 3.1 (the

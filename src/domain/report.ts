@@ -32,7 +32,8 @@ export {
   type ReportVersion,
 } from './reportFields';
 export { completeMissingInformation, type ValidationResult } from './reportRules';
-import type { DraftedBy, InitialNotification, ReportBody, ReportFieldKey, ReportKind, ReportVersion } from './reportFields';
+import { DISCOVERY_CHOICES, type DraftedBy, type InitialNotification, type ReportBody, type ReportFieldKey, type ReportKind, type ReportVersion } from './reportFields';
+import { ISO_3166_ALPHA2 } from './iso3166';
 
 /** Fields the backend always sets from the regulatory case; agent values are discarded. */
 export const BACKEND_FIELDS = [
@@ -48,6 +49,13 @@ export const BACKEND_FIELDS = [
 
 const stringField = fieldSchema(z.string());
 const stringListField = fieldSchema(z.array(z.string()));
+
+/** 2.6: ISO 3166-1 alpha-2 codes of the affected countries (Annex II). */
+const countryCodesField = fieldSchema(
+  z.array(z.enum(ISO_3166_ALPHA2, { error: 'must be an ISO 3166-1 alpha-2 country code in upper case, e.g. "DE"' })),
+);
+/** 2.7: one Annex II choice; "other" comes with otherSpecification. */
+const discoveryField = fieldSchema(z.enum(DISCOVERY_CHOICES)).extend({ otherSpecification: z.string().optional() });
 const booleanField = fieldSchema(z.boolean());
 
 export const InitialNotificationSchema = z.object({
@@ -57,8 +65,8 @@ export const InitialNotificationSchema = z.object({
   classifiedMajorAt: stringField,
   description: stringField,
   classificationCriteria: stringListField,
-  geographicalSpread: stringListField,
-  discovery: stringField,
+  geographicalSpread: countryCodesField,
+  discovery: discoveryField,
   originatesFromThirdParty: booleanField,
   bcpActivated: booleanField,
   otherInformation: stringField,
@@ -111,6 +119,14 @@ export function backendFields(c: RegulatoryCase): Pick<InitialNotification, (typ
 
 const REPORT_KINDS: ReadonlyArray<string> = ['initial', 'intermediate'];
 
+/** 2.7: "other" needs otherSpecification; any other choice must not have one. */
+function discoveryErrors(f: InitialNotification['discovery']): string[] {
+  if (f.value === 'other') {
+    return f.otherSpecification?.trim() ? [] : ['discovery: value "other" requires otherSpecification describing how the incident was discovered'];
+  }
+  return f.otherSpecification !== undefined ? ['discovery: otherSpecification is only allowed with value "other"'] : [];
+}
+
 /**
  * Parses and validates a draft, applies the backend overrides and completes
  * missingInformation. Errors are written for the agent to act on: each names
@@ -155,7 +171,7 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
   if (!parsed.success) return invalid(zodErrors(parsed.error));
 
   const body: InitialNotification = { ...parsed.data, ...backendFields(ctx.regulatoryCase) } as InitialNotification;
-  const errors = fieldRuleErrors(body, BACKEND_FIELDS, ctx.evidenceIds);
+  const errors = [...fieldRuleErrors(body, BACKEND_FIELDS, ctx.evidenceIds), ...discoveryErrors(body.discovery)];
   if (errors.length) return invalid(errors);
   return { ok: true, body: { ...body, missingInformation: completeMissingInformation(body) } };
 }

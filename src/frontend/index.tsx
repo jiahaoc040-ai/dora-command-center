@@ -45,11 +45,13 @@ import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/reg
 import {
   fieldOf,
   INTERMEDIATE_ANNEX,
+  isCountryCodeList,
   NOT_IN_MVP_TEXT,
   REPORT_FIELDS,
   REPORT_KIND_LABEL,
   statusCounts,
   TIME_FIELD_KEYS,
+  valueWithSpecification,
   type ReportKind,
 } from '../domain/reportFields';
 import { EDIT_PERMISSION_MESSAGE, FOUR_EYES_MESSAGE, LATE_REASON_MIN } from '../domain/approval';
@@ -664,7 +666,8 @@ const fieldValueText = (
   if (typeof value === 'number') return key.endsWith('Percent') ? `${value} %` : value.toLocaleString('en-US');
   if (Array.isArray(value)) {
     const items = key === 'classificationCriteria' ? value.map((v) => criterionLabel(v as MajorCriterionId)) : value;
-    return items.length > 0 ? items.join('; ') : '—';
+    if (items.length === 0) return '—';
+    return items.join(isCountryCodeList(items) ? ', ' : '; ');
   }
   return String(value);
 };
@@ -726,7 +729,7 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
             <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
             {field.evidenceIds.length > 0 ? <EvidenceRefs ids={field.evidenceIds} evidence={evidence} /> : null}
           </Inline>
-          <Text>{fieldValueText(key, field.value, fmt)}</Text>
+          <Text>{fieldValueText(key, valueWithSpecification(field) as ReportField<unknown>['value'], fmt)}</Text>
           {field.status === 'inferred' && field.note ? <Text>Inference: {field.note}</Text> : null}
         </Stack>
       );

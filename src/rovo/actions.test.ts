@@ -171,7 +171,7 @@ describe('get-case-context', () => {
 describe('save-report-draft', () => {
   it('validates, stores report:{key}:v1 and appends it to the case', async () => {
     const r = (await saveReportDraft(inContext({ reportJson: example }), fnContext('acc-9'))) as Record<string, unknown>;
-    expect(r).toMatchObject({ ok: true, issueKey: 'NBOPS-1', versionId: 'v1', counts: { verified: 6, inferred: 1, unknown: 3 } });
+    expect(r).toMatchObject({ ok: true, issueKey: 'NBOPS-1', versionId: 'v1', counts: { verified: 7, inferred: 1, unknown: 2 } });
     const stored = store.get('report:NBOPS-1:v1') as {
       draftedBy: string;
       createdBy: string;

@@ -11,6 +11,8 @@ export interface ReportField<T = string> {
   evidenceIds: string[];
   status: FieldStatus;
   note?: string;
+  /** Description that goes with the choice "other" (2.7 Discovery). */
+  otherSpecification?: string;
 }
 
 export interface InitialNotification {
@@ -20,7 +22,9 @@ export interface InitialNotification {
   classifiedMajorAt: ReportField; // 2.3
   description: ReportField; // 2.4
   classificationCriteria: ReportField<string[]>; // 2.5
+  /** ISO 3166-1 alpha-2 codes (new drafts; older versions may hold free text). */
   geographicalSpread: ReportField<string[]>; // 2.6
+  /** One of DISCOVERY_CHOICES (new drafts; older versions may hold free text). */
   discovery: ReportField; // 2.7
   originatesFromThirdParty: ReportField<boolean>; // 2.8
   bcpActivated: ReportField<boolean>; // 2.9
@@ -222,6 +226,28 @@ export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
 /** The implemented (MVP) intermediate fields, in Annex I order. */
 export const INTERMEDIATE_FIELDS: ReadonlyArray<{ key: IntermediateFieldKey; label: string; annex: string }> =
   INTERMEDIATE_ANNEX.flatMap((e) => (e.key ? [{ key: e.key, label: e.label, annex: e.annex }] : []));
+
+/** 2.7 Discovery of the major ICT-related incident: Annex II choices, verbatim. */
+export const DISCOVERY_CHOICES = [
+  'IT Security',
+  'staff',
+  'internal audit',
+  'external audit',
+  'clients',
+  'financial counterparts',
+  'third-party provider',
+  'attacker',
+  'monitoring systems',
+  'authority/agency/ law enforcement body',
+  'other',
+] as const;
+
+/** A field's value for display and comparison: "other: {description}" when the choice "other" is specified. */
+export const valueWithSpecification = (f: ReportField<unknown>): unknown =>
+  f.otherSpecification !== undefined ? `${String(f.value)}: ${f.otherSpecification}` : f.value;
+
+/** ISO 3166-1 alpha-2 code lists are shown "DE, FR"; anything else (older free text) as before, "; "-separated. */
+export const isCountryCodeList = (v: unknown[]): boolean => v.every((x) => typeof x === 'string' && /^[A-Z]{2}$/.test(x));
 
 /** Official choice values (Annex II) of the MVP choice fields. */
 export const MEMBER_STATE_IMPACT_TYPES = [

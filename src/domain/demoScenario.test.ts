@@ -15,6 +15,7 @@ import {
   demoLinkedIssues,
   demoPages,
   demoTimeline,
+  dateTimeUtc,
   hhmmUtc,
   LINKED_TYPE_PREFERENCE,
   MAIN_TYPE_PREFERENCE,
@@ -53,15 +54,22 @@ describe('demoTimeline', () => {
     const t = demoTimeline(new Date('2026-12-11T00:30:00Z'));
     expect(t.alertAt.toISOString()).toBe('2026-12-10T22:45:00.000Z');
     expect(hhmmUtc(t.alertAt)).toBe('22:45 UTC');
+    // the date is the day before the load
+    expect(dateTimeUtc(t.alertAt)).toBe('2026-12-10 22:45 UTC');
   });
 });
 
 describe('demoComments', () => {
-  it('four comments in time order, each starting with HH:MM UTC matching the timeline', () => {
+  it('four comments in time order, each starting with YYYY-MM-DD HH:MM UTC matching the timeline', () => {
     const t = demoTimeline(NOW);
     const c = demoComments(t);
     expect(c).toHaveLength(4);
-    expect(c.map((x) => x.slice(0, 9))).toEqual(['10:15 UTC', '10:25 UTC', '10:40 UTC', '11:50 UTC']);
+    expect(c.map((x) => x.slice(0, 20))).toEqual([
+      '2026-12-10 10:15 UTC',
+      '2026-12-10 10:25 UTC',
+      '2026-12-10 10:40 UTC',
+      '2026-12-10 11:50 UTC',
+    ]);
     expect(c[2]).toMatch(/Major ICT-related incident/);
   });
 });
@@ -148,20 +156,33 @@ describe('scenario texts use the load time, never the original clock times', () 
     for (const text of all) for (const hhmm of ORIGINAL) expect(text).not.toContain(hhmm);
   });
 
+  it('every time in the texts carries its date: no bare "HH:MM UTC"', () => {
+    for (const text of all) {
+      const times = text.match(/(?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2} UTC/g) ?? [];
+      for (const time of times) expect(time).toMatch(/^2026-12-10 \d{2}:\d{2} UTC$/);
+    }
+    expect(all.join('\n').match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/g)?.length).toBeGreaterThanOrEqual(12);
+  });
+
   it('placeholders: start, classified and recovered in the incident description', () => {
-    expect(incident.description).toContain('SEPA Instant Payments became unavailable from 18:15 UTC. The incident was classified as a Major ICT-related incident at 18:43 UTC and the service recovered at 19:53 UTC.');
-    expect(incident.description).toContain('## Start time\n\n18:15 UTC.');
+    expect(incident.description).toContain('SEPA Instant Payments became unavailable from 2026-12-10 18:15 UTC. The incident was classified as a Major ICT-related incident at 2026-12-10 18:43 UTC and the service recovered at 2026-12-10 19:53 UTC.');
+    expect(incident.description).toContain('## Start time\n\n2026-12-10 18:15 UTC.');
     expect(incident.description).toContain('merged the previous day');
   });
 
   it('placeholders in PAY-1, PAY-2 and the policy example', () => {
-    expect(linked[0].description).toContain('became unavailable from 18:15 UTC.');
-    expect(linked[1].description).toContain('recovered at 19:53 UTC.');
-    expect(pages[2].storage).toContain('an outage from 18:15 UTC to 19:53 UTC affecting');
+    expect(linked[0].description).toContain('became unavailable from 2026-12-10 18:15 UTC.');
+    expect(linked[1].description).toContain('recovered at 2026-12-10 19:53 UTC.');
+    expect(pages[2].storage).toContain('an outage from 2026-12-10 18:15 UTC to 2026-12-10 19:53 UTC affecting');
   });
 
   it('comment times: alert, pool, classified, recovered', () => {
-    expect(demoComments(t).map((c) => c.slice(0, 9))).toEqual(['18:18 UTC', '18:28 UTC', '18:43 UTC', '19:53 UTC']);
+    expect(demoComments(t).map((c) => c.slice(0, 20))).toEqual([
+      '2026-12-10 18:18 UTC',
+      '2026-12-10 18:28 UTC',
+      '2026-12-10 18:43 UTC',
+      '2026-12-10 19:53 UTC',
+    ]);
   });
 
   it('PAY-1 and PAY-2 go to Done, PAY-3 stays', () => {
@@ -354,6 +375,6 @@ describe('demo page label and update', () => {
       body: { representation: 'storage' },
       version: { number: 5 },
     });
-    expect(body.body.value).toContain('an outage from 18:15 UTC to 19:53 UTC');
+    expect(body.body.value).toContain('an outage from 2026-12-10 18:15 UTC to 2026-12-10 19:53 UTC');
   });
 });

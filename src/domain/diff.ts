@@ -6,7 +6,7 @@
  * No node:crypto here: the chain check compares the stored hash / prevHash
  * links only. Recomputing a hash is Verify integrity (resolver).
  */
-import { fieldOf, fieldsFor, type FieldStatus, type ReportBody, type ReportVersion } from './reportFields';
+import { fieldOf, fieldsFor, valueWithSpecification, type FieldStatus, type ReportBody, type ReportVersion } from './reportFields';
 import type { Submission } from './submission';
 
 export interface FieldChange {
@@ -55,7 +55,9 @@ export function diffReports(from: ReportBody, to: ReportBody): FieldChange[] | n
       evidenceAdded: b.evidenceIds.filter((id) => !before.has(id)),
       evidenceRemoved: a.evidenceIds.filter((id) => !after.has(id)),
     };
-    if (!sameValue(a.value, b.value)) change.value = { from: a.value, to: b.value };
+    // 2.7 "other": its description is part of the value.
+    const [va, vb] = [valueWithSpecification(a), valueWithSpecification(b)];
+    if (!sameValue(va, vb)) change.value = { from: va, to: vb };
     if (a.status !== b.status) change.status = { from: a.status, to: b.status };
     if (change.value || change.status || change.evidenceAdded.length || change.evidenceRemoved.length) {
       changes.push(change);

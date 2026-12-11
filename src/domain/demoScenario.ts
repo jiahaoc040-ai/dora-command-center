@@ -6,7 +6,8 @@
  * The texts are those of NBOPS-1, PAY-1/2/3 and the three PAYENG Confluence
  * pages, word for word, except that every clock time is generated from the
  * load time (see demoTimeline) instead of the original 09:12 / 09:15 / 09:25 /
- * 09:40 / 11:27 UTC.
+ * 09:40 / 11:27 UTC, and written with its date ("YYYY-MM-DD HH:MM UTC") so the
+ * occurrence and recovery times (Annex I 3.2 / 3.3) can be read as verified.
  */
 import type { MajorCriterionId } from './regulatoryCase';
 
@@ -32,7 +33,7 @@ export interface DemoTimeline {
 }
 
 /**
- * Event times relative to now, truncated to the minute so the "HH:MM UTC"
+ * Event times relative to now, truncated to the minute so the times
  * in the texts and the stored awarenessAt / classifiedMajorAt agree.
  */
 export function demoTimeline(now: Date): DemoTimeline {
@@ -50,14 +51,17 @@ export function demoTimeline(now: Date): DemoTimeline {
 /** "HH:MM UTC" */
 export const hhmmUtc = (d: Date): string => `${d.toISOString().slice(11, 16)} UTC`;
 
+/** "YYYY-MM-DD HH:MM UTC", the form of every time in the scenario texts. */
+export const dateTimeUtc = (d: Date): string => `${d.toISOString().slice(0, 10)} ${hhmmUtc(d)}`;
+
 /** The time placeholders used in the texts. */
 function times(t: DemoTimeline) {
   return {
-    start: hhmmUtc(t.startAt),
-    alert: hhmmUtc(t.alertAt),
-    pool: hhmmUtc(t.poolExhaustedAt),
-    classified: hhmmUtc(t.declaredMajorAt),
-    recovered: hhmmUtc(t.rollbackDoneAt),
+    start: dateTimeUtc(t.startAt),
+    alert: dateTimeUtc(t.alertAt),
+    pool: dateTimeUtc(t.poolExhaustedAt),
+    classified: dateTimeUtc(t.declaredMajorAt),
+    recovered: dateTimeUtc(t.rollbackDoneAt),
   };
 }
 

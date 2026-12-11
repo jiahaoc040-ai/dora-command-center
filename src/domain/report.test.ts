@@ -14,6 +14,8 @@ import {
   validateReportDraft,
   type InitialNotification,
 } from './report';
+import { DISCOVERY_CHOICES, isCountryCodeList, valueWithSpecification } from './reportFields';
+import { ISO_3166_ALPHA2 } from './iso3166';
 
 const entity = { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' };
 
@@ -43,7 +45,7 @@ function agentDraft(): Record<string, unknown> {
     kind: 'initial',
     description: { value: 'Card authorisation down', evidenceIds: ['E1'], status: 'verified' },
     geographicalSpread: { ...unknown },
-    discovery: { value: 'Monitoring alert', evidenceIds: ['E2'], status: 'verified' },
+    discovery: { value: 'monitoring systems', evidenceIds: ['E2'], status: 'verified' },
     originatesFromThirdParty: { value: false, evidenceIds: ['E3'], status: 'inferred', note: 'E3 names no vendor.' },
     bcpActivated: { ...unknown },
     otherInformation: { ...unknown },
@@ -82,6 +84,55 @@ describe('validateReportDraft: rule 1 (JSON + schema)', () => {
     (d.description as Record<string, unknown>).status = 'confirmed';
     const errors = expectErrors(validateReportDraft(d, ctx()));
     expect(errors.some((e) => e.startsWith('description.status:'))).toBe(true);
+  });
+});
+
+describe('2.6 / 2.7 follow Annex II', () => {
+  const with_ = (key: string, field: Record<string, unknown>) => ({ ...agentDraft(), [key]: field });
+  const verified = (value: unknown, extra: Record<string, unknown> = {}) => ({ value, evidenceIds: ['E1'], status: 'verified', ...extra });
+
+  it('2.6 accepts upper-case ISO 3166-1 alpha-2 codes', () => {
+    expect(validateReportDraft(with_('geographicalSpread', verified(['DE', 'FR', 'NL', 'ES', 'IT'])), ctx()).ok).toBe(true);
+  });
+
+  it.each([[['Germany']], [['de']], [['XX']], [['DEU']]])('2.6 rejects %j', (value) => {
+    const errors = expectErrors(validateReportDraft(with_('geographicalSpread', verified(value)), ctx()));
+    expect(errors.some((e) => e.startsWith('geographicalSpread.value.0:') && e.includes('ISO 3166-1 alpha-2'))).toBe(true);
+  });
+
+  it('2.7 accepts each Annex II value, copied exactly', () => {
+    for (const v of DISCOVERY_CHOICES.filter((c) => c !== 'other')) {
+      expect(validateReportDraft(with_('discovery', verified(v)), ctx()).ok).toBe(true);
+    }
+  });
+
+  it('2.7 rejects free text', () => {
+    const errors = expectErrors(validateReportDraft(with_('discovery', verified('Monitoring alert')), ctx()));
+    expect(errors.some((e) => e.startsWith('discovery.value:'))).toBe(true);
+  });
+
+  it('2.7 "other" requires otherSpecification, which is allowed only with "other"', () => {
+    expect(validateReportDraft(with_('discovery', verified('other', { otherSpecification: 'Reported by a journalist' })), ctx()).ok).toBe(true);
+    expect(expectErrors(validateReportDraft(with_('discovery', verified('other')), ctx())).some((e) => e.startsWith('discovery'))).toBe(true);
+    expect(
+      expectErrors(validateReportDraft(with_('discovery', verified('staff', { otherSpecification: 'x' })), ctx())).some((e) =>
+        e.startsWith('discovery'),
+      ),
+    ).toBe(true);
+  });
+
+  it('the ISO list has 249 unique, upper-case codes', () => {
+    expect(ISO_3166_ALPHA2).toHaveLength(249);
+    expect(new Set(ISO_3166_ALPHA2).size).toBe(249);
+    expect(ISO_3166_ALPHA2.every((c) => /^[A-Z]{2}$/.test(c))).toBe(true);
+    expect(ISO_3166_ALPHA2).toEqual(expect.arrayContaining(['DE', 'FR', 'NL', 'ES', 'IT', 'AT', 'GR']));
+  });
+
+  it('display helpers', () => {
+    expect(isCountryCodeList(['DE', 'FR'])).toBe(true);
+    expect(isCountryCodeList(['Germany', 'France'])).toBe(false);
+    expect(valueWithSpecification({ value: 'other', otherSpecification: 'Press', evidenceIds: [], status: 'verified' })).toBe('other: Press');
+    expect(valueWithSpecification({ value: 'staff', evidenceIds: [], status: 'verified' })).toBe('staff');
   });
 });
 
@@ -261,7 +312,7 @@ describe('dora-report-skill references', () => {
     const example = readFileSync(join(dir, 'references', 'example-report.json'), 'utf8');
     const r = validateReportDraft(example, ctx());
     if (!r.ok) throw new Error(r.errors.join('\n'));
-    expect(statusCounts(r.body)).toEqual({ verified: 6, inferred: 1, unknown: 3 });
+    expect(statusCounts(r.body)).toEqual({ verified: 7, inferred: 1, unknown: 2 });
   });
 
   it('SKILL.md frontmatter: name equals the folder, description >= 50 chars, tools listed', () => {
