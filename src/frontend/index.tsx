@@ -29,13 +29,13 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import {
-  basisLabel,
   deadlineState,
   formatAdjustment,
   formatOverdue,
   formatRemaining,
   resolveReportingCalendarConfig,
   type DeadlineAdjustment,
+  type DeadlineBasis,
   type DeadlineResult,
   type ReportingCalendarConfig,
 } from '../domain/deadlines';
@@ -156,6 +156,16 @@ function useNow(intervalMs = 30_000): Date {
   return now;
 }
 
+const hoursMinutes = (ms: number): string => {
+  const totalMin = Math.floor(Math.abs(ms) / 60_000);
+  return `${Math.floor(totalMin / 60)}h ${totalMin % 60}m`;
+};
+
+const BASIS_TEXT: Record<DeadlineBasis, string> = {
+  submitted: 'based on actual submission',
+  projected: 'projected — previous report not yet submitted',
+};
+
 /**
  * One deadline row: countdown while pending, red "Overdue by Xh Ym" once it
  * has passed without an approved report, "Approved" once approved.
@@ -164,7 +174,8 @@ const DeadlineRow = ({
   label,
   deadline,
   now,
-  note,
+  basis,
+  labelHint,
   approvedAt,
   submittedAt,
   adjustment,
@@ -172,7 +183,9 @@ const DeadlineRow = ({
   label: string;
   deadline: Date;
   now: Date;
-  note?: string;
+  basis?: DeadlineBasis;
+  /** Extra explanation on the row label (e.g. which initial bound applied). */
+  labelHint?: string;
   approvedAt?: Date | null;
   submittedAt?: Date | null;
   /** Set when the time limit fell on a weekend day or bank holiday (Art. 5(4)). */
@@ -181,10 +194,20 @@ const DeadlineRow = ({
   const fmt = useFmt();
   const { timeZone } = useContext(Display);
   const state = deadlineState(deadline, now, approvedAt, submittedAt);
+  const name = labelHint ? (
+    <Tooltip content={labelHint}>
+      <Strong>{label}</Strong>
+    </Tooltip>
+  ) : (
+    <Strong>{label}</Strong>
+  );
+  const submittedClock =
+    submittedAt instanceof Date ? `${submittedAt.toISOString().slice(11, 16)} UTC` : null;
+  const deltaMs = submittedAt instanceof Date ? submittedAt.getTime() - deadline.getTime() : null;
   return (
     <Stack space="space.050">
       <Inline space="space.100" alignBlock="center">
-        <Strong>{label}</Strong>
+        {name}
         <Text>{fmt(deadline)}</Text>
         {state.kind === 'submitted' ? (
           <Lozenge appearance={state.late ? 'moved' : 'success'}>{state.late ? 'Submitted late' : 'Submitted'}</Lozenge>
@@ -199,8 +222,24 @@ const DeadlineRow = ({
             {formatRemaining(state.remainingMs)}
           </Lozenge>
         )}
-        {note ? <Text>({note})</Text> : null}
+        {basis ? (
+          <Tooltip content={basis === 'submitted' ? 'Counted from the previous report’s recorded submission time.' : 'Previous report has not been submitted yet; this deadline is projected.'}>
+            <Text color="color.text.subtle">{BASIS_TEXT[basis]}</Text>
+          </Tooltip>
+        ) : null}
       </Inline>
+      {state.kind === 'submitted' && submittedClock && deltaMs !== null ? (
+        state.late ? (
+          <Inline space="space.100" alignBlock="center">
+            <Text color="color.text.subtle">submitted {submittedClock}</Text>
+            <Lozenge appearance="removed">{hoursMinutes(deltaMs)} late</Lozenge>
+          </Inline>
+        ) : (
+          <Text color="color.text.subtle">
+            submitted {submittedClock} · {hoursMinutes(deltaMs)} early
+          </Text>
+        )
+      ) : null}
       {adjustment ? (
         <Inline space="space.100" alignBlock="center">
           <Lozenge appearance={adjustment.extendedTo ? 'inprogress' : 'default'}>
@@ -250,7 +289,11 @@ const Deadlines = ({
         label="Initial"
         deadline={r.initialDeadline}
         now={now}
-        note={r.initialBoundBy}
+        labelHint={
+          r.initialBoundBy === 'classification+4h'
+            ? 'Bound by classification + 4 hours (Art. 5(1)(a))'
+            : 'Bound by awareness + 24 hours (Art. 5(2))'
+        }
         approvedAt={approvedAt('initial')}
         submittedAt={submittedAt('initial')}
         adjustment={r.adjustments.initial}
@@ -259,7 +302,7 @@ const Deadlines = ({
         label="Intermediate"
         deadline={r.intermediateDeadline}
         now={now}
-        note={basisLabel(r.intermediateBasis)}
+        basis={r.intermediateBasis}
         approvedAt={approvedAt('intermediate')}
         submittedAt={submittedAt('intermediate')}
         adjustment={r.adjustments.intermediate}
@@ -268,7 +311,7 @@ const Deadlines = ({
         label="Final"
         deadline={r.finalDeadline}
         now={now}
-        note={basisLabel(r.finalBasis)}
+        basis={r.finalBasis}
         adjustment={r.adjustments.final}
       />
       {calendarWarning ? <Text color="color.text.warning">{calendarWarning}</Text> : null}
