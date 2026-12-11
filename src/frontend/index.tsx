@@ -847,12 +847,21 @@ const EvidenceSection = ({
   );
 };
 
-const FIELD_STATUS_APPEARANCE: Record<FieldStatus, 'success' | 'moved' | 'default'> = {
-  verified: 'success',
-  inferred: 'moved',
-  unknown: 'default',
-  'not-applicable': 'default',
+type FieldStatusDisplay = FieldStatus | 'not-assessed';
+
+const FIELD_STATUS_UI: Record<FieldStatusDisplay, { text: string; appearance: 'success' | 'moved' | 'default' }> = {
+  verified: { text: 'Verified', appearance: 'success' },
+  inferred: { text: 'Inferred', appearance: 'moved' },
+  unknown: { text: 'Unknown', appearance: 'default' },
+  'not-applicable': { text: 'Not applicable', appearance: 'default' },
+  'not-assessed': { text: 'Not assessed', appearance: 'default' },
 };
+
+const FieldStatusBadge = ({ status }: { status: FieldStatusDisplay }) => (
+  <Lozenge appearance={FIELD_STATUS_UI[status].appearance} maxWidth={400}>
+    {FIELD_STATUS_UI[status].text}
+  </Lozenge>
+);
 
 const fieldValueText = (
   key: string,
@@ -926,7 +935,9 @@ const VersionStatus = ({ status }: { status: string }) => {
  * information. Intermediate reports list every Annex I field 3.1-3.35; those
  * outside the MVP are shown as not assessed.
  */
-const FactOnly = () => <Lozenge>fact-only</Lozenge>;
+const FactOnlyNote = () => (
+  <Text color="color.text.subtle">Fact-only — cannot be inferred</Text>
+);
 
 const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evidence[] }) => {
   const fmt = useFmt();
@@ -954,7 +965,8 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
             <Strong>
               {annex} {label}
             </Strong>
-            {isFactOnly(entry) ? <FactOnly /> : null}
+            {isFactOnly(entry) ? <FactOnlyNote /> : null}
+            <FieldStatusBadge status="not-assessed" />
             <Text>{NOT_IN_MVP_TEXT}</Text>
           </Stack>
         );
@@ -966,9 +978,7 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
             <Strong>
               {annex} {label}
             </Strong>
-            <Lozenge appearance="default" maxWidth={400}>
-              not applicable
-            </Lozenge>
+            <FieldStatusBadge status="not-applicable" />
             <Text color="color.text.subtlest">{NOT_APPLICABLE_TEXT}</Text>
           </Stack>
         );
@@ -996,10 +1006,8 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
           <Strong>
             {annex} {label}
           </Strong>
-          {isFactOnly(entry) ? <FactOnly /> : null}
-          <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]} maxWidth={400}>
-            {field.status}
-          </Lozenge>
+          {isFactOnly(entry) ? <FactOnlyNote /> : null}
+          <FieldStatusBadge status={field.status} />
           {field.status !== 'unknown' &&
           TIME_FIELD_KEYS.has(key) &&
           typeof field.value === 'string' &&
@@ -1680,9 +1688,9 @@ const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
           {c.status ? (
             <Inline space="space.050" alignBlock="center">
               <Text>Status:</Text>
-              <Lozenge appearance={FIELD_STATUS_APPEARANCE[c.status.from]}>{c.status.from}</Lozenge>
+              <Lozenge appearance={FIELD_STATUS_UI[c.status.from].appearance}>{c.status.from}</Lozenge>
               <Text>→</Text>
-              <Lozenge appearance={FIELD_STATUS_APPEARANCE[c.status.to]}>{c.status.to}</Lozenge>
+              <Lozenge appearance={FIELD_STATUS_UI[c.status.to].appearance}>{c.status.to}</Lozenge>
             </Inline>
           ) : null}
           {c.evidenceAdded.length || c.evidenceRemoved.length ? (
