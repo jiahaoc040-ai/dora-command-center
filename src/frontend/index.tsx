@@ -679,6 +679,19 @@ const evidenceHeading = (e: Evidence): string => {
   return `${e.title} — ${sentence}`;
 };
 
+const STATUS_CATEGORY_LABEL: Record<string, string> = {
+  new: 'To Do',
+  indeterminate: 'In Progress',
+  done: 'Done',
+};
+
+const evidenceStatusLabel = (e: Evidence): string | null => {
+  const extra = e as Evidence & { statusCategory?: { key?: string } | string };
+  const key = typeof extra.statusCategory === 'string' ? extra.statusCategory : extra.statusCategory?.key;
+  if (key && STATUS_CATEGORY_LABEL[key]) return STATUS_CATEGORY_LABEL[key];
+  return e.status ?? null;
+};
+
 const STATUS_APPEARANCE = (status: string): 'success' | 'inprogress' | 'default' =>
   /done|closed|resolved|complete/i.test(status) ? 'success' : /progress|review|waiting/i.test(status) ? 'inprogress' : 'default';
 
@@ -694,6 +707,7 @@ const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
   const heading = evidenceHeading(e);
   const shown = shorten(heading, e.source === 'jira-comment' ? 60 : TITLE_DISPLAY_CHARS);
   const canToggle = Boolean(e.excerpt);
+  const statusLabel = evidenceStatusLabel(e);
   const toggle = (
     <Button
       appearance="subtle"
@@ -719,7 +733,7 @@ const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
             </Link>
           </Tooltip>
         ) : null}
-        {e.status ? <Lozenge appearance={STATUS_APPEARANCE(e.status)}>{e.status}</Lozenge> : null}
+        {statusLabel ? <Lozenge appearance={STATUS_APPEARANCE(statusLabel)}>{statusLabel}</Lozenge> : null}
         <Box xcss={evidenceHashBox}>
           <Code>{e.contentHash.slice(0, 8)}</Code>
         </Box>
