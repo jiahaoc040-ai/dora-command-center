@@ -672,11 +672,27 @@ const firstSentence = (text: string): string => {
   return (m?.[0] ?? text).trim();
 };
 
+/** Stored comment titles: "Comment by {author} · posted {YYYY-MM-DD HH:MM UTC (HH:MM CET)}". */
+const COMMENT_META =
+  /^Comment by .+? · posted \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(?: \([^)]+\))?\s*[—–-]?\s*/i;
+
+const stripCommentMeta = (text: string): string => text.replace(COMMENT_META, '').trim();
+
+const commentPostedIso = (title: string): string | null => {
+  const m = /posted (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/.exec(title);
+  return m ? `${m[1]}T${m[2]}:00.000Z` : null;
+};
+
 const evidenceHeading = (e: Evidence): string => {
-  if (e.source !== 'jira-comment' || !e.excerpt) return e.title;
-  const sentence = firstSentence(e.excerpt);
-  if (!sentence) return e.title;
-  return `${e.title} — ${sentence}`;
+  if (e.source !== 'jira-comment') return e.title;
+  const body = stripCommentMeta(e.excerpt || '');
+  const sentence = body ? shorten(firstSentence(body), 60) : '';
+  const posted = commentPostedIso(e.title);
+  const clock = posted ? `${posted.slice(11, 16)} UTC` : null;
+  if (clock && sentence) return `Comment · ${clock} — ${sentence}`;
+  if (sentence) return `Comment — ${sentence}`;
+  if (clock) return `Comment · ${clock}`;
+  return 'Comment';
 };
 
 const STATUS_CATEGORY_LABEL: Record<string, string> = {
