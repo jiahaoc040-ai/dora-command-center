@@ -984,8 +984,10 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
           ? (missingNoteFor(annex, label, key, report.body.missingInformation) ?? 'Needs input — no evidence found')
           : null;
       const valueText =
-        field.status === 'unknown'
-          ? (unknownNote.startsWith('Needs input') ? unknownNote : `Needs input: ${unknownNote}`)
+        field.status === 'unknown' && unknownNote
+          ? unknownNote.startsWith('Needs input')
+            ? unknownNote
+            : `Needs input: ${unknownNote}`
           : fieldValueText(key, valueWithSpecification(field) as ReportField<unknown>['value'], fmt);
       return (
         <Stack key={key} space="space.050">
@@ -1478,7 +1480,7 @@ const ReportSection = ({
           </Button>
         </Tooltip>
       </Inline>
-      <ProgressTracker>
+      <ProgressTracker
         label="Reporting stage"
         items={stageProgress(next).map((st) => ({
           id: st.id,
@@ -1909,7 +1911,7 @@ const App = () => {
       {classified && evidence.ok && evidence.value && evidence.value.items.length > 0 ? (
         <>
           {report.ok ? (
-            <ReportSection>
+            <ReportSection
               report={report.value}
               approvedReport={approvedReport.ok ? approvedReport.value : null}
               evidence={evidence.value.items}
