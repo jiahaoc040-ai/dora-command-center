@@ -1610,7 +1610,14 @@ const App = () => {
   }, []);
 
   if (fatal) return <ErrorBox title="Resolver call failed" error={fatal} />;
-  if (!data) return <Spinner label="Loading incident" />;
+  if (!data) {
+    return (
+      <Stack space="space.100">
+        <Spinner label="Loading DORA case" />
+        <Text>Loading DORA case…</Text>
+      </Stack>
+    );
+  }
 
   const { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone, calendar, people } = data;
   // Kinds read with the panel, plus versions saved since (a Rovo draft after Reload, a skeleton).
