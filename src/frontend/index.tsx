@@ -1773,9 +1773,9 @@ const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
           {c.status ? (
             <Inline space="space.050" alignBlock="center">
               <Text>Status:</Text>
-              <Lozenge appearance={FIELD_STATUS_UI[c.status.from].appearance}>{c.status.from}</Lozenge>
+              <FieldStatusBadge status={c.status.from} />
               <Text>→</Text>
-              <Lozenge appearance={FIELD_STATUS_UI[c.status.to].appearance}>{c.status.to}</Lozenge>
+              <FieldStatusBadge status={c.status.to} />
             </Inline>
           ) : null}
           {c.evidenceAdded.length || c.evidenceRemoved.length ? (
