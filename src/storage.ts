@@ -12,7 +12,8 @@ import {
   reportKey,
   type Drafter,
   type DraftedBy,
-  type InitialNotification,
+  type ReportBody,
+  type ReportKind,
   type ReportVersion,
 } from './domain/report';
 import type { Section } from './shared/types';
@@ -113,7 +114,7 @@ export async function updateCase(
  */
 export async function saveReportVersion(
   issueKey: string,
-  body: InitialNotification,
+  body: ReportBody,
   draftedBy: DraftedBy,
   drafter: Drafter,
 ): Promise<ReportVersion> {
@@ -138,17 +139,22 @@ export async function putReportVersion(issueKey: string, version: ReportVersion)
   await kvs.set(reportKey(issueKey, version.versionId), version);
 }
 
-/** The newest approved version created before versionId (or before the end, when versionId is omitted). */
+/**
+ * The newest approved version created before versionId (or before the end,
+ * when versionId is omitted), of any kind: the hash chain runs across kinds.
+ * With `kind`, only versions of that kind count.
+ */
 export async function previousApproved(
   issueKey: string,
   regulatoryCase: RegulatoryCase,
   versionId?: string,
+  kind?: ReportKind,
 ): Promise<ReportVersion | null> {
   const ids = regulatoryCase.reportVersionIds ?? [];
   const end = versionId === undefined ? ids.length : ids.indexOf(versionId);
   for (let i = end - 1; i >= 0; i--) {
     const v = await getReportVersion(issueKey, ids[i]);
-    if (v?.status === 'approved') return v;
+    if (v?.status === 'approved' && (kind === undefined || v.kind === kind)) return v;
   }
   return null;
 }

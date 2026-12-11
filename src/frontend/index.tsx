@@ -12,6 +12,7 @@ import ForgeReconciler, {
   List,
   ListItem,
   Lozenge,
+  ProgressTracker,
   Select,
   SectionMessage,
   Spinner,
@@ -24,10 +25,15 @@ import ForgeReconciler, {
   Tooltip,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { basisLabel, computeDeadlines, deadlineState, formatOverdue, formatRemaining } from '../domain/deadlines';
+import { basisLabel, deadlineState, formatOverdue, formatRemaining, type DeadlineResult } from '../domain/deadlines';
 import {
+  caseDeadlines,
+  deadlineFor,
+  draftKind,
   firstSubmission,
   isSubmittedLate,
+  nextReport,
+  stageProgress,
   REGULATOR_REFERENCE_MAX,
   REGULATOR_REFERENCE_REQUIRED_MESSAGE,
   submissionFor,
@@ -36,7 +42,16 @@ import {
 } from '../domain/submission';
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
-import { REPORT_FIELDS, statusCounts } from '../domain/reportFields';
+import {
+  fieldOf,
+  INTERMEDIATE_ANNEX,
+  NOT_IN_MVP_TEXT,
+  REPORT_FIELDS,
+  REPORT_KIND_LABEL,
+  statusCounts,
+  TIME_FIELD_KEYS,
+  type ReportKind,
+} from '../domain/reportFields';
 import { EDIT_PERMISSION_MESSAGE, FOUR_EYES_MESSAGE, LATE_REASON_MIN } from '../domain/approval';
 import {
   approvedChain,
@@ -149,26 +164,19 @@ const DeadlineRow = ({
   );
 };
 
-/** Initial deadline of a case, or null when its timestamps cannot be parsed. */
-const initialDeadlineOf = (c: RegulatoryCase): Date | null => {
-  const awarenessAt = parseJiraDateTime(c.awarenessAt);
-  const classifiedMajorAt = parseJiraDateTime(c.classifiedMajorAt);
-  return awarenessAt && classifiedMajorAt ? computeDeadlines({ awarenessAt, classifiedMajorAt }).initialDeadline : null;
-};
-
 const Deadlines = ({
   regulatoryCase,
   now,
-  initialApprovedAt,
+  approvedReport,
 }: {
   regulatoryCase: RegulatoryCase;
   now: Date;
-  /** approvedAt of the approved initial notification, if any. */
-  initialApprovedAt?: string;
+  /** The newest approved version, if any. */
+  approvedReport?: ReportVersion | null;
 }) => {
-  const awarenessAt = parseJiraDateTime(regulatoryCase.awarenessAt);
-  const classifiedMajorAt = parseJiraDateTime(regulatoryCase.classifiedMajorAt);
-  if (!awarenessAt || !classifiedMajorAt) {
+  // Intermediate = first initial submission + 72h, final = latest intermediate submission + 1 month, once recorded.
+  const r = caseDeadlines(regulatoryCase);
+  if (!r) {
     return (
       <SectionMessage appearance="error">
         <Text>
@@ -178,11 +186,12 @@ const Deadlines = ({
       </SectionMessage>
     );
   }
-  const approvedAt = initialApprovedAt ? new Date(initialApprovedAt) : null;
-  // Intermediate = actual initial submission + 72h once recorded, else projected from the initial deadline.
-  const first = firstSubmission(regulatoryCase.submissions);
-  const submittedAt = first ? new Date(first.submittedAt) : null;
-  const r = computeDeadlines({ awarenessAt, classifiedMajorAt, initialSubmittedAt: submittedAt ?? undefined });
+  const approvedAt = (kind: ReportKind) =>
+    approvedReport?.kind === kind && approvedReport.approvedAt ? new Date(approvedReport.approvedAt) : null;
+  const submittedAt = (kind: ReportKind) => {
+    const first = firstSubmission(regulatoryCase.submissions, kind);
+    return first ? new Date(first.submittedAt) : null;
+  };
   return (
     <Stack space="space.100">
       <DeadlineRow
@@ -190,10 +199,17 @@ const Deadlines = ({
         deadline={r.initialDeadline}
         now={now}
         note={r.initialBoundBy}
-        approvedAt={approvedAt}
-        submittedAt={submittedAt}
+        approvedAt={approvedAt('initial')}
+        submittedAt={submittedAt('initial')}
       />
-      <DeadlineRow label="Intermediate" deadline={r.intermediateDeadline} now={now} note={basisLabel(r.intermediateBasis)} />
+      <DeadlineRow
+        label="Intermediate"
+        deadline={r.intermediateDeadline}
+        now={now}
+        note={basisLabel(r.intermediateBasis)}
+        approvedAt={approvedAt('intermediate')}
+        submittedAt={submittedAt('intermediate')}
+      />
       <DeadlineRow label="Final" deadline={r.finalDeadline} now={now} note={basisLabel(r.finalBasis)} />
     </Stack>
   );
@@ -329,13 +345,13 @@ const RegulatoryCaseSection = ({
   incident,
   regulatoryCase,
   now,
-  initialApprovedAt,
+  approvedReport,
   onCaseChange,
 }: {
   incident: IncidentInfo;
   regulatoryCase: RegulatoryCase | null;
   now: Date;
-  initialApprovedAt?: string;
+  approvedReport?: ReportVersion | null;
   onCaseChange: (regulatoryCase: RegulatoryCase, people?: Record<string, string>) => void;
 }) => {
   const state = panelState(regulatoryCase);
@@ -480,7 +496,7 @@ const RegulatoryCaseSection = ({
           </Text>
           <Text>Rationale: {regulatoryCase.classification.rationale}</Text>
           <Heading size="small">DORA deadlines</Heading>
-          <Deadlines regulatoryCase={regulatoryCase} now={now} initialApprovedAt={initialApprovedAt} />
+          <Deadlines regulatoryCase={regulatoryCase} now={now} approvedReport={approvedReport} />
         </Stack>
       ) : null}
     </Stack>
@@ -637,17 +653,15 @@ const FIELD_STATUS_APPEARANCE: Record<FieldStatus, 'success' | 'moved' | 'defaul
   unknown: 'default',
 };
 
-/** Report fields stored as ISO timestamps; shown formatted, stored unchanged. */
-const TIME_FIELDS: ReadonlySet<string> = new Set(['detectedAt', 'classifiedMajorAt']);
-
 const fieldValueText = (
   key: string,
   value: ReportField<unknown>['value'],
   fmt: (t: string) => string,
 ): string => {
   if (value === null || value === undefined) return '—';
-  if (TIME_FIELDS.has(key) && typeof value === 'string') return fmt(value);
+  if (TIME_FIELD_KEYS.has(key) && typeof value === 'string') return fmt(value);
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'number') return key.endsWith('Percent') ? `${value} %` : value.toLocaleString('en-US');
   if (Array.isArray(value)) {
     const items = key === 'classificationCriteria' ? value.map((v) => criterionLabel(v as MajorCriterionId)) : value;
     return items.length > 0 ? items.join('; ') : '—';
@@ -680,13 +694,29 @@ const REPORT_STATUS_APPEARANCE: Record<HistoryStatus, 'inprogress' | 'success' |
   submitted: 'new',
 };
 
-/** Annex I fields with status, cited evidence and inference notes, then missing information. */
+/**
+ * Annex I fields with status, cited evidence and inference notes, then missing
+ * information. Intermediate reports list every Annex I field 3.1-3.35; those
+ * outside the MVP are shown as not assessed.
+ */
 const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evidence[] }) => {
   const fmt = useFmt();
+  const entries: ReadonlyArray<{ key?: string; label: string; annex: string }> =
+    report.kind === 'intermediate' ? INTERMEDIATE_ANNEX : REPORT_FIELDS;
   return (
   <Stack space="space.150">
-    {REPORT_FIELDS.map(({ key, label, annex }) => {
-      const field = report.body[key] as ReportField<unknown>;
+    {entries.map(({ key, label, annex }) => {
+      if (!key) {
+        return (
+          <Stack key={annex} space="space.050">
+            <Strong>
+              {annex} {label}
+            </Strong>
+            <Text>{NOT_IN_MVP_TEXT}</Text>
+          </Stack>
+        );
+      }
+      const field = fieldOf(report.body, key);
       return (
         <Stack key={key} space="space.050">
           <Inline space="space.100" alignBlock="center">
@@ -751,14 +781,15 @@ const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submissi
 const SubmitForm = ({
   report,
   submissions,
-  initialDeadline,
+  deadlines,
   onSubmitted,
 }: {
   report: ReportVersion;
   submissions: Submission[];
-  initialDeadline: Date | null;
+  deadlines: DeadlineResult | null;
   onSubmitted: (regulatoryCase: RegulatoryCase, people: Record<string, string>, warning?: string) => void;
 }) => {
+  const deadline = deadlines ? deadlineFor(report.kind, deadlines) : null;
   const [open, setOpen] = useState(false);
   const [reference, setReference] = useState('');
   const [referenceTouched, setReferenceTouched] = useState(false);
@@ -768,7 +799,7 @@ const SubmitForm = ({
   const submittedAt = utcFromDateAndTime(date, time);
   // Same rule as the resolver: first submission after the deadline without an approval reason.
   const needsReason =
-    submittedAt !== null && submissionNeedsLateReason(report, submissions, new Date(submittedAt), initialDeadline);
+    submittedAt !== null && submissionNeedsLateReason(report, submissions, new Date(submittedAt), deadline);
   const [lateReason, setLateReason] = useState('');
   const lateReasonOk = !needsReason || lateReason.trim().length >= LATE_REASON_MIN;
   const [busy, setBusy] = useState(false);
@@ -842,7 +873,7 @@ const SubmitForm = ({
             id="submission-late-reason"
             name="lateReason"
             value={lateReason}
-            placeholder="Why is the initial notification submitted after its deadline?"
+            placeholder={`Why is the ${REPORT_KIND_LABEL[report.kind]} submitted after its deadline?`}
             onChange={(e) => setLateReason(String(e.target.value ?? ''))}
           />
         </Stack>
@@ -867,13 +898,13 @@ const SubmitForm = ({
 const Certificate = ({
   report,
   submissions,
-  initialDeadline,
+  deadlines,
   canSubmit,
   onSubmitted,
 }: {
   report: ReportVersion;
   submissions: Submission[];
-  initialDeadline: Date | null;
+  deadlines: DeadlineResult | null;
   /** The newest approved version: it can be marked as submitted. */
   canSubmit: boolean;
   onSubmitted: (regulatoryCase: RegulatoryCase, people: Record<string, string>, warning?: string) => void;
@@ -896,7 +927,7 @@ const Certificate = ({
   };
 
   return (
-    <SectionMessage appearance="success" title={`Certificate: initial notification ${report.versionId}`}>
+    <SectionMessage appearance="success" title={`Certificate: ${REPORT_KIND_LABEL[report.kind]} ${report.versionId}`}>
       <Stack space="space.100">
         <Text>
           Approved by <Strong>{name(report.approvedBy)}</Strong> at {fmt(report.approvedAt)}
@@ -913,11 +944,11 @@ const Certificate = ({
         {submission ? (
           <SubmissionInfo
             submission={submission}
-            late={isSubmittedLate(submission, submissions, initialDeadline)}
+            late={isSubmittedLate(submission, submissions, deadlines)}
             lateReason={report.lateSubmissionReason}
           />
         ) : canSubmit ? (
-          <SubmitForm report={report} submissions={submissions} initialDeadline={initialDeadline} onSubmitted={onSubmitted} />
+          <SubmitForm report={report} submissions={submissions} deadlines={deadlines} onSubmitted={onSubmitted} />
         ) : null}
         <Inline space="space.100" alignBlock="center">
           <Button isDisabled={busy} onClick={verify}>
@@ -962,7 +993,7 @@ const ReviewControls = ({
   onReviewed,
 }: {
   report: ReportVersion;
-  /** Approving now would be a late submission (initial deadline passed, nothing approved yet). */
+  /** Approving now would be a late submission (the kind's deadline passed, nothing of that kind approved yet). */
   late: boolean;
   onReviewed: (version: ReportVersion, people: Record<string, string>, warning?: string) => void;
 }) => {
@@ -1011,7 +1042,7 @@ const ReviewControls = ({
             id="late-reason"
             name="lateReason"
             value={lateReason}
-            placeholder="Why is the initial notification submitted after its deadline?"
+            placeholder={`Why is the ${REPORT_KIND_LABEL[report.kind]} submitted after its deadline?`}
             onChange={(e) => setLateReason(String(e.target.value ?? ''))}
           />
         </Stack>
@@ -1066,8 +1097,10 @@ const ReviewControls = ({
 };
 
 /**
- * Regulatory report, shown once evidence is collected:
- *   no draft / changes requested -> how to draft with Rovo, or Generate skeleton (no AI)
+ * Regulatory report, shown once evidence is collected, under the stage
+ * progress (Initial -> Intermediate -> Final, from the recorded submissions):
+ *   no draft / changes requested / initial submitted -> how to draft the next
+ *     report with Rovo, or Generate skeleton (no AI)
  *   draft    -> fields + Approve / Request changes (four-eyes rule enforced by the resolver)
  *   approved -> fields + certificate (hash chain) + Verify integrity
  */
@@ -1077,7 +1110,7 @@ const ReportSection = ({
   evidence,
   approvalWouldBeLate,
   submissions,
-  initialDeadline,
+  deadlines,
   onReportChange,
   onCaseChange,
 }: {
@@ -1086,7 +1119,7 @@ const ReportSection = ({
   evidence: Evidence[];
   approvalWouldBeLate: boolean;
   submissions: Submission[];
-  initialDeadline: Date | null;
+  deadlines: DeadlineResult | null;
   onReportChange: (version: ReportVersion | null, people?: Record<string, string>) => void;
   onCaseChange: (regulatoryCase: RegulatoryCase, people: Record<string, string>) => void;
 }) => {
@@ -1111,7 +1144,14 @@ const ReportSection = ({
     }
   };
 
-  const canDraft = report === null || report.status === 'changes-requested';
+  const next = nextReport(submissions);
+  const kindToDraft = draftKind(submissions);
+  // The final report is not implemented: nothing is drafted once an intermediate report is submitted.
+  const canDraft =
+    next !== 'final' &&
+    (report === null ||
+      report.status === 'changes-requested' ||
+      (report.status === 'approved' && report.kind === 'initial' && kindToDraft === 'intermediate'));
   const drafter =
     report?.draftedBy === 'rovo-agent'
       ? `Rovo agent, requested by ${name(report.requestedBy ?? report.createdBy)}`
@@ -1119,6 +1159,16 @@ const ReportSection = ({
 
   return (
     <Stack space="space.150">
+      <ProgressTracker
+        label="Reporting stage"
+        items={stageProgress(next).map((st) => ({
+          id: st.id,
+          label: st.label,
+          status: st.status,
+          percentageComplete: st.status === 'visited' ? 100 : 0,
+        }))}
+      />
+      {next === 'final' ? <Text>Next: final report (not implemented in this app yet).</Text> : null}
       {error ? (
         <SectionMessage appearance="error" title="Report action failed">
           <Text>{error}</Text>
@@ -1133,7 +1183,9 @@ const ReportSection = ({
       {report ? (
         <Stack space="space.150">
           <Inline space="space.100" alignBlock="center">
-            <Strong>Initial notification {report.versionId}</Strong>
+            <Strong>
+              {REPORT_KIND_LABEL[report.kind].replace(/^./, (c) => c.toUpperCase())} {report.versionId}
+            </Strong>
             <Lozenge appearance={REPORT_STATUS_APPEARANCE[report.status]}>{report.status}</Lozenge>
           </Inline>
           <Text>
@@ -1151,7 +1203,7 @@ const ReportSection = ({
             <Certificate
               report={report}
               submissions={submissions}
-              initialDeadline={initialDeadline}
+              deadlines={deadlines}
               canSubmit={report.versionId === approvedReport?.versionId}
               onSubmitted={(c, people, w) => {
                 setWarning(w ?? null);
@@ -1176,7 +1228,7 @@ const ReportSection = ({
         <Certificate
           report={approvedReport}
           submissions={submissions}
-          initialDeadline={initialDeadline}
+          deadlines={deadlines}
           canSubmit
           onSubmitted={(c, people, w) => {
             setWarning(w ?? null);
@@ -1187,15 +1239,15 @@ const ReportSection = ({
 
       {canDraft ? (
         <Text>
-          {report ? 'Draft a new version: ' : ''}Open Rovo → DORA Reporting Officer → "Draft the DORA initial
-          notification", then reload. Without Rovo, generate a skeleton: fields that can be determined from the case
-          are filled, the rest are marked unknown.
+          {report?.kind === kindToDraft ? 'Draft a new version: ' : ''}Open Rovo → DORA Reporting Officer → "Draft
+          the DORA {REPORT_KIND_LABEL[kindToDraft]}", then reload. Without Rovo, generate a skeleton: fields that can be
+          determined from the case are filled, the rest are marked unknown.
         </Text>
       ) : null}
       <Inline space="space.100" alignBlock="center">
         {canDraft ? (
           <Button isDisabled={busy} onClick={() => run('generateSkeleton')}>
-            Generate skeleton
+            Generate {REPORT_KIND_LABEL[kindToDraft]} skeleton
           </Button>
         ) : null}
         <Button appearance="subtle" isDisabled={busy} onClick={() => run('getReport')}>
@@ -1237,36 +1289,54 @@ const ValueChange = ({ from, to }: { from: string; to: string }) =>
     </Text>
   );
 
-/** Compare: fields 2.1-2.10 that changed between two versions (value, status, evidence ids). */
+type ComparePair = { from: string; to: string };
+
+const CompareSelect = ({ ids, pair, setPair }: { ids: string[]; pair: ComparePair; setPair: (p: ComparePair) => void }) => {
+  const options = ids.map((id) => ({ label: id, value: id }));
+  return (
+    <Inline space="space.100" alignBlock="center">
+      <Strong>Compare</Strong>
+      <Select
+        id="compare-from"
+        options={options}
+        value={{ label: pair.from, value: pair.from }}
+        onChange={(o: { value?: string } | null) => o?.value && setPair({ ...pair, from: o.value })}
+      />
+      <Text>→</Text>
+      <Select
+        id="compare-to"
+        options={options}
+        value={{ label: pair.to, value: pair.to }}
+        onChange={(o: { value?: string } | null) => o?.value && setPair({ ...pair, to: o.value })}
+      />
+    </Inline>
+  );
+};
+
+/** Compare: fields that changed between two versions of the same kind (value, status, evidence ids). */
 const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
   const fmt = useFmt();
   const ids = versions.map((v) => v.versionId);
-  const [pair, setPair] = useState(() => defaultComparePair(ids));
+  const [pair, setPair] = useState(() => defaultComparePair(versions));
   if (!pair) return null;
   const from = versions.find((v) => v.versionId === pair.from);
   const to = versions.find((v) => v.versionId === pair.to);
-  const options = ids.map((id) => ({ label: id, value: id }));
   const changes = from && to ? diffReports(from.body, to.body) : [];
+  if (changes === null) {
+    return (
+      <Stack space="space.100">
+        <CompareSelect ids={ids} pair={pair} setPair={setPair} />
+        <Text>
+          {pair.from} and {pair.to} are different report types ({from?.kind} / {to?.kind}) and are not compared field by field.
+        </Text>
+      </Stack>
+    );
+  }
   const valueText = (key: string, v: unknown) => fieldValueText(key, v as ReportField<unknown>['value'], fmt);
 
   return (
     <Stack space="space.100">
-      <Inline space="space.100" alignBlock="center">
-        <Strong>Compare</Strong>
-        <Select
-          id="compare-from"
-          options={options}
-          value={{ label: pair.from, value: pair.from }}
-          onChange={(o: { value?: string } | null) => o?.value && setPair({ ...pair, from: o.value })}
-        />
-        <Text>→</Text>
-        <Select
-          id="compare-to"
-          options={options}
-          value={{ label: pair.to, value: pair.to }}
-          onChange={(o: { value?: string } | null) => o?.value && setPair({ ...pair, to: o.value })}
-        />
-      </Inline>
+      <CompareSelect ids={ids} pair={pair} setPair={setPair} />
       {changes.length === 0 ? <Text>No field changes</Text> : null}
       {changes.map((c) => (
         <Stack key={c.key} space="space.025">
@@ -1300,11 +1370,11 @@ const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
 const VersionHistory = ({
   count,
   submissions,
-  initialDeadline,
+  deadlines,
 }: {
   count: number;
   submissions: Submission[];
-  initialDeadline: Date | null;
+  deadlines: DeadlineResult | null;
 }) => {
   const fmt = useFmt();
   const name = useName();
@@ -1382,7 +1452,7 @@ const VersionHistory = ({
                   submission hash {shortHash(sub.submissionHash)}
                 </Text>
               ) : null}
-              {sub && isSubmittedLate(sub, submissions, initialDeadline) ? (
+              {sub && isSubmittedLate(sub, submissions, deadlines) ? (
                 <Inline space="space.050" alignBlock="center">
                   <Lozenge appearance="moved">Submitted late</Lozenge>
                   <Text>{lateReasonText(sub, v.lateSubmissionReason)}</Text>
@@ -1435,10 +1505,15 @@ const App = () => {
 
   const { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone, people } = data;
   const classified = regulatoryCase.ok && panelState(regulatoryCase.value) === 'classified';
-  // Same rule as the resolver (isLateSubmission): only the first approval can be late.
-  const initialDeadline = regulatoryCase.ok && regulatoryCase.value ? initialDeadlineOf(regulatoryCase.value) : null;
+  const deadlines = regulatoryCase.ok && regulatoryCase.value ? caseDeadlines(regulatoryCase.value) : null;
+  // Same rule as the resolver (isLateSubmission): only the first approval of a report kind can be late,
+  // i.e. when the newest approved version is not already of the draft's kind.
+  const draft = report.ok ? report.value : null;
+  const draftDeadline = deadlines && draft ? deadlineFor(draft.kind, deadlines) : null;
   const approvalWouldBeLate =
-    !!initialDeadline && !(approvedReport.ok && approvedReport.value) && now.getTime() > initialDeadline.getTime();
+    !!draftDeadline &&
+    !(approvedReport.ok && approvedReport.value?.kind === draft?.kind) &&
+    now.getTime() > draftDeadline.getTime();
   // Versions in the case, plus the latest report when it was saved after the case was read (Rovo draft + Reload).
   const caseVersionIds = regulatoryCase.ok ? (regulatoryCase.value?.reportVersionIds ?? []) : [];
   const versionCount =
@@ -1472,7 +1547,7 @@ const App = () => {
           incident={incident.value}
           regulatoryCase={regulatoryCase.value}
           now={now}
-          initialApprovedAt={approvedReport.ok ? approvedReport.value?.approvedAt : undefined}
+          approvedReport={approvedReport.ok ? approvedReport.value : null}
           onCaseChange={(updated, more) =>
             setData((prev) => (prev ? addPeople({ ...prev, regulatoryCase: { ok: true, value: updated } }, more) : prev))
           }
@@ -1507,7 +1582,7 @@ const App = () => {
                   evidence={evidence.value.items}
                   approvalWouldBeLate={approvalWouldBeLate}
                   submissions={regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []) : []}
-                  initialDeadline={initialDeadline}
+                  deadlines={deadlines}
                   onCaseChange={(c, more) =>
                     setData((prev) => (prev ? addPeople({ ...prev, regulatoryCase: { ok: true, value: c } }, more) : prev))
                   }
@@ -1536,7 +1611,7 @@ const App = () => {
                   key={report.ok && report.value ? `${report.value.versionId}:${report.value.status}` : 'none'}
                   count={versionCount}
                   submissions={regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []) : []}
-                  initialDeadline={initialDeadline}
+                  deadlines={deadlines}
                 />
               ) : null}
             </>

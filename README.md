@@ -66,12 +66,17 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 - every time is shown as `2026-12-10 09:40 UTC (10:40 CET)`, in the entity time zone from the
   forge variable `ENTITY_TIMEZONE` (IANA name, default `Europe/Berlin`); people are shown by
   display name (`GET /rest/api/3/user`), falling back to the accountId
-- once evidence is collected, the **Regulatory report** (initial notification, DORA Annex I
-  fields 2.1-2.10): each field with its value, status (verified / inferred / unknown), the
-  evidence ids it cites (linked to the source) and, for inferred fields, the reasoning; the
-  missing information list at the bottom. With no draft yet, the panel points to Rovo or offers
-  **Generate skeleton**: a no-AI draft where the case-record fields and the incident
-  description are verified and the rest is unknown.
+- once evidence is collected, the **Regulatory report**, under a stage progress bar
+  **Initial → Intermediate → Final** (the current stage is the next report due, from the recorded
+  submissions): the latest version, initial notification (Annex I fields 2.1-2.10) or
+  intermediate report (Annex I fields 3.1-3.35, see below), each field with its value, status
+  (verified / inferred / unknown), the evidence ids it cites (linked to the source) and, for
+  inferred fields, the reasoning; the missing information list at the bottom. With no draft yet
+  (or once the initial notification is submitted), the panel points to Rovo or offers
+  **Generate skeleton** for the next report: a no-AI draft where the backend fields (and, for
+  the initial notification, the incident description) are verified and the rest is unknown.
+  Field numbers and names follow Annex I of Commission Implementing Regulation (EU) 2025/302
+  (`docs/its-2025-302.pdf`, OJ L, 20.2.2025).
 - **Review** of the latest draft: **Approve** or **Request changes** (reason required).
   - Four-eyes rule, enforced by the resolver: the approver must not be the requester of a Rovo
     draft (`requestedBy`, the accountId from the action's invocation context) or the user who
@@ -79,17 +84,20 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   - With unknown fields, the approver must tick "I acknowledge N fields are unknown and will be
     reported later"; the resolver checks N against the draft.
   - Late submission (Delegated Regulation (EU) 2025/301 Art 5(3)): approving the first
-    version after the initial deadline requires a "Reason for late submission" (at least 20
-    characters), stored as `lateSubmissionReason` and included in the hash; the Certificate card
-    shows it. Approving a correction after an earlier approval is not late.
+    version of a report kind after that kind's deadline (initial or intermediate) requires a
+    "Reason for late submission" (at least 20 characters), stored as `lateSubmissionReason` and
+    included in the hash; the Certificate card shows it. Approving a correction after an earlier
+    approval of the same kind is not late.
   - Approval sets `status: 'approved'`, `approvedBy`, `approvedAt` and
     `hash = SHA-256(canonicalJSON({ body, approvedBy, approvedAt, prevHash, lateSubmissionReason? }))`
     (the reason key is only present on late approvals) (keys sorted
     recursively, `src/domain/certificate.ts`), where `prevHash` is the hash of the case's previous
-    approved version (null for the first). Approved and changes-requested versions are never
+    approved version of any kind (null for the first): one chain per case, so the first approved
+    intermediate report links to the last approved initial notification. Approved and changes-requested versions are never
     rewritten; only the latest version can be reviewed, and a new draft (Rovo or skeleton)
     becomes the next version.
-  - A comment "DORA initial notification v{n} approved by {name} at {time}. SHA-256: {hash}" is
+  - A comment "DORA initial notification v{n} approved by {name} at {time}. SHA-256: {hash}"
+    ("DORA intermediate report v{n} …" for an intermediate report) is
     added to the incident as the approver. If it fails, the approval stands and the panel warns.
   - **Certificate** card for the newest approved version (versionId, full hash, prevHash,
     approver, time) with **Verify integrity**: re-reads the version from KVS, recomputes the
@@ -102,27 +110,33 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   versions with approver, hash and prevHash (first 12 characters). One line summarises the
   approved chain ("Approved chain: v3 (ca320e75fb4a) → v5 (…)", red when a prevHash does not
   match the previous approved hash; recomputing hashes stays with Verify integrity). **Compare**
-  two versions (default: previous vs latest) field by field over 2.1-2.10: value changes, status
+  two versions of the same kind (default: the previous version of the latest one's kind vs the
+  latest) field by field over that kind's fields; versions of different kinds are not compared: value changes, status
   changes and evidence ids added / removed, changed fields only ("No field changes" otherwise).
   When either value is over 200 characters it is shown as Before / After blocks of 160
   characters with Show full. A draft followed by a newer version is shown as "superseded"
   (display only; the stored status is unchanged).
   Pure logic in `src/domain/diff.ts`.
 
-- **Mark as submitted** on the certificate of the newest approved version: regulator reference
-  (required, at most 200 characters) and submission time (UTC, default now; not before
+- **Mark as submitted** on the certificate of the newest approved version (checked per report
+  kind): regulator reference (required on both panel and resolver; blank or whitespace is refused,
+  at most 200 characters) and submission time (UTC, default now; not before
   approvedAt, not after now + 5 minutes). No four-eyes rule (approval applied it). When the first
-  submission is after the initial deadline and the approval recorded no late reason, a "Reason for
+  submission of a kind is after that kind's deadline and the approval recorded no late reason, a "Reason for
   late submission" (at least 20 characters) is required, stored on the submission and included in
   its hash; a reason given at approval is reused. Stored on the case (`case.submissions`) as
   `{ versionId, versionHash, regulatorReference, submittedAt, submittedBy, lateSubmissionReason?,
-  submissionHash }` with `submissionHash = SHA-256(canonicalJSON({ versionId, versionHash,
-  regulatorReference, submittedAt, submittedBy, lateSubmissionReason? }))`; the approved version itself is not rewritten. A Jira comment
-  "DORA initial notification v{n} submitted to the regulator by {name} at {time}. Reference: {ref}.
-  Submission hash: {hash}" is added. The certificate and the history show the submission; when
+  kind, submissionHash }` with `submissionHash = SHA-256(canonicalJSON({ versionId, versionHash,
+  regulatorReference, submittedAt, submittedBy, lateSubmissionReason?, kind? }))` (records from
+  before intermediate reports have no `kind`, count as initial and hash as before); the approved
+  version itself is not rewritten. A Jira comment "DORA initial notification v{n} submitted to the
+  regulator by {name} at {time}. Reference: {ref}. Submission hash: {hash}" ("DORA intermediate
+  report v{n} …" for an intermediate report) is added. Deadlines then follow the submissions:
+  intermediate = first initial submission + 72h, final = latest intermediate submission + 1
+  calendar month, both labelled "(from submission)". The certificate and the history show the submission; when
   the first submission is after the initial deadline they show "Submitted late" with the reason
   ("Reason (from submission)" or "Reason (from approval)"). Verify integrity also recomputes the submission hash and checks it
-  still names the version's hash. The chain summary adds "→ submitted (ref …)".
+  still names the version's hash and kind. The chain summary adds "→ submitted (ref …)".
 
 - Approve, Request changes and Mark as submitted need Edit issues on the incident: the resolver
   checks `authorize().onJiraIssue(id).canEdit()` (Authorize API, `EDIT_ISSUES`, scope
@@ -136,15 +150,84 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   alone cannot guard a plain key.) A new report version claims its id on the case before the
   version is written.
 
+### Intermediate report (Annex I 3.x)
+
+- Can only be drafted once the initial notification is recorded as submitted (Rovo:
+  `INITIAL_NOT_SUBMITTED`). Same `ReportField { value, evidenceIds, status, note }`, validation
+  rules, versions (shared v1, v2... numbering), four-eyes approval, submission and hash chain as
+  the initial notification (`src/domain/intermediateReport.ts`, shared rules in
+  `src/domain/reportRules.ts`).
+- Backend fields, overwriting whatever the model sends:
+  - 3.1 = the regulator reference of the first initial submission, `verified`, citing the
+    submission record (`submission:v{n}`);
+  - 3.15 = 3.3 − 3.2 as `DD:HH:MM`, only when both are `verified` (otherwise unknown). Note: the
+    ITS measures the duration until the incident is resolved; the MVP uses the recovery time 3.3.
+- Values follow the Annex II field types: ISO 8601 UTC times, integers, percentages 0-100 with at
+  most one decimal, amounts ≥ 0, `DD:HH:MM`, and the official choice values for 3.18, 3.20, 3.23
+  and 3.31. Anything the evidence does not state (in the NovaBank demo, for example the value of
+  affected transactions or the percentages) stays `unknown` and is listed in missing information.
+- 17 of the 35 fields are implemented; the others are listed in the schema
+  (`INTERMEDIATE_ANNEX` in `src/domain/reportFields.ts`) and shown in the panel as
+  "Not assessed (outside MVP scope)". 3.19 is included next to 3.18 so the Member States affected
+  can be described; 3.34 describes the temporary actions, 3.33 (the yes/no flag) is not in the MVP.
+
+| No. | Annex I data field (official name) | Field type (Annex II) | Implemented as |
+|---|---|---|---|
+| 3.1 | Incident reference code provided by the competent authority | Alphanumeric | `competentAuthorityReference` (backend) |
+| 3.2 | Date and time of occurrence of the major ICT-related incident | ISO 8601 UTC | `occurredAt` |
+| 3.3 | Date and time when services, activities or operations have been recovered | ISO 8601 UTC | `recoveredAt` |
+| 3.4 | Number of clients affected | Numerical integer | `clientsAffected` |
+| 3.5 | Percentage of clients affected | Percentage | `clientsAffectedPercent` |
+| 3.6 | Number of financial counterparts affected | Numerical integer | Not assessed (outside MVP scope) |
+| 3.7 | Percentage of financial counterparts affected | Percentage | Not assessed (outside MVP scope) |
+| 3.8 | Impact on relevant clients or financial counterparts | Boolean | Not assessed (outside MVP scope) |
+| 3.9 | Number of affected transactions | Numerical integer | `transactionsAffected` |
+| 3.10 | Percentage of affected transactions | Percentage | `transactionsAffectedPercent` |
+| 3.11 | Value of affected transactions | Monetary | `transactionsValue` |
+| 3.12 | Information on whether the numbers are actual or estimates, or whether there has not been any impact | Choice (multiple) | Not assessed (outside MVP scope) |
+| 3.13 | Reputational impact | Choice (multiple) | Not assessed (outside MVP scope) |
+| 3.14 | Contextual information about the reputational impact | Alphanumeric | Not assessed (outside MVP scope) |
+| 3.15 | Duration of the major ICT-related incident | DD:HH:MM | `duration` (backend) |
+| 3.16 | Service downtime | DD:HH:MM | `serviceDowntime` |
+| 3.17 | Information on whether the numbers for duration and service downtime are actual or estimates | Choice | Not assessed (outside MVP scope) |
+| 3.18 | Types of impact in the Member States | Choice (multiple) | `memberStateImpactTypes` |
+| 3.19 | Description of how the major ICT-related incident has an impact in other Member States | Alphanumeric | `memberStateImpactDescription` |
+| 3.20 | Materiality thresholds for the classification criterion ‘Data losses’ | Choice (multiple) | `dataLosses` |
+| 3.21 | Description of the data losses | Alphanumeric | Not assessed (outside MVP scope) |
+| 3.22 | Classification criterion ‘Critical services affected’ | Alphanumeric | `criticalServicesAffected` |
+| 3.23 | Type of the major ICT-related incident | Choice (multiple) | `incidentTypes` |
+| 3.24 | Other types of incidents | Alphanumeric | Not assessed (outside MVP scope) |
+| 3.25 | Threats and techniques used by the threat actor | Choice (multiple) | Not assessed (outside MVP scope) |
+| 3.26 | Other types of techniques | Alphanumeric | Not assessed (outside MVP scope) |
+| 3.27 | Information about affected functional areas and business processes | Alphanumeric | Not assessed (outside MVP scope) |
+| 3.28 | Affected infrastructure components supporting business processes | Choice | Not assessed (outside MVP scope) |
+| 3.29 | Information about affected infrastructure components supporting business processes | Alphanumeric | Not assessed (outside MVP scope) |
+| 3.30 | Impact on the financial interest of clients | Choice | Not assessed (outside MVP scope) |
+| 3.31 | Reporting to other authorities | Choice (multiple) | `otherAuthoritiesReported` |
+| 3.32 | Specification of ‘other’ authorities | Alphanumeric | Not assessed (outside MVP scope) |
+| 3.33 | Temporary actions/measures taken or planned to be taken to recover from the incident | Boolean | Not assessed (outside MVP scope) |
+| 3.34 | Description of any temporary actions and measures taken or planned to be taken to recover from the incident | Alphanumeric | `temporaryActionsDescription` |
+| 3.35 | Indicators of compromise | Alphanumeric | Not assessed (outside MVP scope) |
+
+Initial notification (2.1-2.10): the numbers match Annex I, and the panel uses the official
+names. Known gaps: Annex II defines 2.6 as a choice of ISO 3166 alpha-2 country codes and 2.7 as
+a choice list (IT Security, staff, …, monitoring systems, other); the MVP stores them as free text
+lists / text.
+
 ### Rovo: DORA Reporting Officer
 
-- `get-case-context` (GET): case summary, the three deadlines and the evidence registry, read
-  from KVS only. Returns `{ ok: false, errorCode, message }` when there is no case, it is not
+- `get-case-context` (GET): case summary, the three deadlines (from the recorded submissions),
+  the evidence registry, `initialSubmission` (`{ versionId, regulatorReference, submittedAt }` or
+  null), `nextReport` (`initial`, `intermediate` or `final`) and the backend-set fields per kind,
+  read from KVS only. Returns `{ ok: false, errorCode, message }` when there is no case, it is not
   classified, or no evidence is collected.
-- `save-report-draft` (CREATE, `reportJson`): validated with zod (`src/domain/report.ts`):
+- `save-report-draft` (CREATE, `reportJson`, optional `kind`: `initial` / `intermediate`, must
+  match the JSON's own `kind`; without it the JSON's `kind` decides): validated with zod
+  (`src/domain/report.ts`, `src/domain/intermediateReport.ts`):
   evidence ids must exist; verified / inferred cite at least one id (inferred also needs a
   `note`); unknown has `value: null` and no ids; `incidentReferenceCode`, `detectedAt`,
-  `classifiedMajorAt` and `classificationCriteria` are overwritten from the case; unknown fields
+  `classifiedMajorAt` and `classificationCriteria` are overwritten from the case (intermediate:
+  3.1 and 3.15, see above); unknown fields
   are added to `missingInformation`. Saved under `report:{issueKey}:{versionId}` (v1, v2...) and
   appended to `case.reportVersionIds` in one KVS transaction. Errors come back as
   `{ ok: false, errorCode: 'SCHEMA_INVALID', errors }` for the agent to fix.
@@ -154,8 +237,9 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 - The issue comes from the Rovo invocation context. An `issueKey` input is only a fallback and
   is checked with the Authorize API (`BROWSE_PROJECTS`) before use.
 - Prompt: `rovo/prompts/dora-reporting-officer.txt`. Skill: `skills/dora-report-skill`
-  (`SKILL.md`, `references/schema.json` generated from the zod schema, `references/example-report.json`;
-  both are checked by unit tests).
+  (`SKILL.md`, `references/schema.json` and `references/intermediate-schema.json` generated from the
+  zod schemas, `references/example-report.json` and `references/example-intermediate-report.json`;
+  all checked by unit tests).
 - To use it: open the incident, click **Chat** in the top navigation, open the agent selector,
   **Browse agents**, pick **DORA Reporting Officer**. Rovo must be activated for the organization.
 - `app.rovo` (tag `dcc`, description, keywords) is set; it becomes required for apps with
@@ -218,8 +302,12 @@ one-atlas-wmok, all with `--environment "${FORGE_ENV:-development}"`
 | `src/resolvers/index.ts` | `getPanelData`, `openRegulatoryCase`, `classifyAsMajor`, `collectEvidence`, `generateSkeleton`, `getReport` |
 | `src/rovo/actions.ts` | Rovo action handlers `getCaseContext`, `saveReportDraft` |
 | `src/storage.ts` | KVS reads/writes shared by resolvers and actions |
-| `src/domain/report.ts` | report schema (zod), validation, backend overwrite, skeleton, versions |
-| `src/domain/reportFields.ts` | report types and Annex I labels (no zod, used by the panel) |
+| `src/domain/report.ts` | initial notification schema (zod), validation entry point by kind, backend overwrite, skeleton, versions |
+| `src/domain/intermediateReport.ts` | intermediate report schema (zod), 3.1 / 3.15 backend fields, skeleton |
+| `src/domain/reportRules.ts` | status rules and missing information shared by both kinds |
+| `src/domain/reportFields.ts` | report types, Annex I field catalogue and choice values (no zod, used by the panel) |
+| `src/domain/submission.ts` | submission rules, per-kind deadlines, next report stage |
+| `docs/its-2025-302.pdf` | Commission Implementing Regulation (EU) 2025/302, the official text the fields follow |
 | `src/domain/certificate.ts` | canonical JSON, SHA-256 certificate hash, approve and verify |
 | `src/domain/approval.ts` | four-eyes rule, unknown-field acknowledgement, request changes |
 | `src/domain/time.ts` | `UTC (local)` time display, entity time zone, UTC date + time input |

@@ -110,6 +110,19 @@ const example = readFileSync(
   join(__dirname, '..', '..', 'skills', 'dora-report-skill', 'references', 'example-report.json'),
   'utf8',
 );
+const intermediateExample = readFileSync(
+  join(__dirname, '..', '..', 'skills', 'dora-report-skill', 'references', 'example-intermediate-report.json'),
+  'utf8',
+);
+const initialSubmission = {
+  versionId: 'v1',
+  versionHash: 'a'.repeat(64),
+  regulatorReference: 'BaFin-2026-0042',
+  submittedAt: '2026-12-12T11:00:00.000Z',
+  submittedBy: 'acc-submitter',
+  submissionHash: 'b'.repeat(64),
+  kind: 'initial',
+};
 
 beforeEach(() => {
   store.clear();
@@ -281,3 +294,53 @@ describe('caller identity', () => {
   });
 });
 
+
+describe('intermediate report', () => {
+  it('get-case-context: initial submission and nextReport', async () => {
+    expect(await getCaseContext(inContext())).toMatchObject({ ok: true, initialSubmission: null, nextReport: 'initial' });
+    store.set('case:NBOPS-1', { ...classifiedCase, reportVersionIds: ['v1'], submissions: [initialSubmission] });
+    expect(await getCaseContext(inContext())).toMatchObject({
+      ok: true,
+      initialSubmission: { versionId: 'v1', regulatorReference: 'BaFin-2026-0042', submittedAt: '2026-12-12T11:00:00.000Z' },
+      nextReport: 'intermediate',
+      deadlines: { intermediate: '2026-12-15T11:00:00.000Z', intermediateBasis: 'submitted' },
+    });
+  });
+
+  it('save-report-draft accepts kind intermediate and stores it with the backend fields', async () => {
+    store.set('case:NBOPS-1', { ...classifiedCase, reportVersionIds: ['v1'], submissions: [initialSubmission] });
+    const r = await saveReportDraft(inContext({ reportJson: intermediateExample, kind: 'intermediate' }), fnContext('acc-9'));
+    expect(r).toMatchObject({ ok: true, kind: 'intermediate', versionId: 'v2', counts: { verified: 7, inferred: 2, unknown: 8 } });
+    const stored = store.get('report:NBOPS-1:v2') as { kind: string; body: Record<string, { value: unknown; evidenceIds: string[] }> };
+    expect(stored.kind).toBe('intermediate');
+    // 3.1 from the submission record, not the example's value
+    expect(stored.body.competentAuthorityReference).toMatchObject({ value: 'BaFin-2026-0042', evidenceIds: ['submission:v1'] });
+    expect(stored.body.duration.value).toBe('00:01:45');
+    expect((store.get('case:NBOPS-1') as { reportVersionIds: string[] }).reportVersionIds).toEqual(['v1', 'v2']);
+  });
+
+  it('the kind may also come from the report JSON alone', async () => {
+    store.set('case:NBOPS-1', { ...classifiedCase, submissions: [initialSubmission] });
+    expect(await saveReportDraft(inContext({ reportJson: intermediateExample, kind: '' }), fnContext('acc-9'))).toMatchObject({
+      ok: true,
+      kind: 'intermediate',
+    });
+  });
+
+  it('INITIAL_NOT_SUBMITTED before the initial notification is submitted, nothing stored', async () => {
+    for (const payload of [{ reportJson: intermediateExample, kind: 'intermediate' }, { reportJson: intermediateExample }]) {
+      expect(await saveReportDraft(inContext(payload), fnContext('acc-9'))).toMatchObject({
+        ok: false,
+        errorCode: 'INITIAL_NOT_SUBMITTED',
+      });
+    }
+    expect(store.has('report:NBOPS-1:v1')).toBe(false);
+  });
+
+  it('SCHEMA_INVALID when the kind input contradicts the report JSON', async () => {
+    store.set('case:NBOPS-1', { ...classifiedCase, submissions: [initialSubmission] });
+    const r = await saveReportDraft(inContext({ reportJson: example, kind: 'intermediate' }), fnContext('acc-9'));
+    expect(r).toMatchObject({ ok: false, errorCode: 'SCHEMA_INVALID' });
+    expect((r as { errors: string[] }).errors[0]).toMatch(/does not match/);
+  });
+});

@@ -1,6 +1,8 @@
 /**
- * Report types and Annex I field labels, without zod, so the panel bundle can
- * import them. Schema and validation live in report.ts.
+ * Report types and the Annex I field catalogue of Commission Implementing
+ * Regulation (EU) 2025/302 (docs/its-2025-302.pdf), without zod, so the panel
+ * bundle can import them. Schema and validation live in report.ts and
+ * intermediateReport.ts.
  */
 export type FieldStatus = 'verified' | 'inferred' | 'unknown';
 
@@ -28,6 +30,44 @@ export interface InitialNotification {
 
 export type ReportFieldKey = Exclude<keyof InitialNotification, 'kind' | 'missingInformation'>;
 
+/**
+ * Intermediate report, MVP fields only (Annex I 3.x). The other Annex I
+ * fields are listed in INTERMEDIATE_ANNEX without a key and shown as
+ * "Not assessed (outside MVP scope)".
+ */
+export interface IntermediateReport {
+  kind: 'intermediate';
+  competentAuthorityReference: ReportField; // 3.1
+  occurredAt: ReportField; // 3.2
+  recoveredAt: ReportField; // 3.3
+  clientsAffected: ReportField<number>; // 3.4
+  clientsAffectedPercent: ReportField<number>; // 3.5
+  transactionsAffected: ReportField<number>; // 3.9
+  transactionsAffectedPercent: ReportField<number>; // 3.10
+  transactionsValue: ReportField<number>; // 3.11
+  duration: ReportField; // 3.15
+  serviceDowntime: ReportField; // 3.16
+  memberStateImpactTypes: ReportField<string[]>; // 3.18
+  memberStateImpactDescription: ReportField; // 3.19
+  dataLosses: ReportField<string[]>; // 3.20
+  criticalServicesAffected: ReportField; // 3.22
+  incidentTypes: ReportField<string[]>; // 3.23
+  otherAuthoritiesReported: ReportField<string[]>; // 3.31
+  temporaryActionsDescription: ReportField; // 3.34
+  missingInformation: string[];
+}
+
+export type IntermediateFieldKey = Exclude<keyof IntermediateReport, 'kind' | 'missingInformation'>;
+
+export type ReportKind = 'initial' | 'intermediate';
+
+export type ReportBody = InitialNotification | IntermediateReport;
+
+export const REPORT_KIND_LABEL: Record<ReportKind, string> = {
+  initial: 'initial notification',
+  intermediate: 'intermediate report',
+};
+
 export type DraftedBy = 'rovo-agent' | 'skeleton-generator';
 
 export type ReportStatus = 'draft' | 'approved' | 'changes-requested';
@@ -41,8 +81,8 @@ export interface ReportReview {
 
 export interface ReportVersion {
   versionId: string;
-  kind: 'initial';
-  body: InitialNotification;
+  kind: ReportKind;
+  body: ReportBody;
   status: ReportStatus;
   draftedBy: DraftedBy;
   /** accountId from the invocation context (the user who triggered the draft). */
@@ -69,24 +109,154 @@ export interface ReportVersion {
 export const requesterOf = (v: Pick<ReportVersion, 'requestedBy' | 'createdBy'>): string | undefined =>
   v.requestedBy ?? v.createdBy;
 
-/** Counts for the agent's closing summary, the panel and the approval check. */
-export function statusCounts(body: InitialNotification): Record<FieldStatus, number> {
+/** Counts for the agent's closing summary, the panel and the approval check (MVP fields only). */
+export function statusCounts(body: ReportBody): Record<FieldStatus, number> {
   const counts: Record<FieldStatus, number> = { verified: 0, inferred: 0, unknown: 0 };
-  for (const { key } of REPORT_FIELDS) counts[(body[key] as ReportField<unknown>).status]++;
+  for (const { key } of fieldsFor(body.kind)) counts[fieldOf(body, key).status]++;
   return counts;
 }
 
-/** Display order, labels and Annex I references. */
+export interface FieldInfo {
+  key: string;
+  /** Official name in Annex I of Implementing Regulation (EU) 2025/302. */
+  label: string;
+  /** Annex I field number. */
+  annex: string;
+}
+
+/** Display order, official Annex I names and numbers of the initial notification (all ten are implemented). */
 export const REPORT_FIELDS: ReadonlyArray<{ key: ReportFieldKey; label: string; annex: string }> = [
-  { key: 'incidentReferenceCode', label: 'Incident reference code', annex: '2.1' },
-  { key: 'detectedAt', label: 'Date and time of detection', annex: '2.2' },
-  { key: 'classifiedMajorAt', label: 'Date and time of classification as major', annex: '2.3' },
-  { key: 'description', label: 'Description of the incident', annex: '2.4' },
-  { key: 'classificationCriteria', label: 'Classification criteria triggering the report', annex: '2.5' },
-  { key: 'geographicalSpread', label: 'Member States affected', annex: '2.6' },
-  { key: 'discovery', label: 'How the incident was discovered', annex: '2.7' },
-  { key: 'originatesFromThirdParty', label: 'Originates from a third-party provider', annex: '2.8' },
-  { key: 'bcpActivated', label: 'Business continuity plan activated', annex: '2.9' },
-  { key: 'otherInformation', label: 'Other information', annex: '2.10' },
+  { key: 'incidentReferenceCode', label: 'Incident reference code assigned by the financial entity', annex: '2.1' },
+  { key: 'detectedAt', label: 'Date and time of detection of the major ICT-related incident', annex: '2.2' },
+  { key: 'classifiedMajorAt', label: 'Date and time of classification of the ICT-related incident as major', annex: '2.3' },
+  { key: 'description', label: 'Description of the major ICT-related incident', annex: '2.4' },
+  { key: 'classificationCriteria', label: 'Classification criteria that triggered the incident report', annex: '2.5' },
+  {
+    key: 'geographicalSpread',
+    label: 'Materiality thresholds for the classification criterion ‘Geographical spread’',
+    annex: '2.6',
+  },
+  { key: 'discovery', label: 'Discovery of the major ICT-related incident', annex: '2.7' },
+  {
+    key: 'originatesFromThirdParty',
+    label: 'Indication whether the major ICT-related incident originates from a third-party provider or another financial entity',
+    annex: '2.8',
+  },
+  { key: 'bcpActivated', label: 'Activation of business continuity plan, if activated', annex: '2.9' },
+  { key: 'otherInformation', label: 'Other relevant information', annex: '2.10' },
 ];
 
+export const NOT_IN_MVP_TEXT = 'Not assessed (outside MVP scope)';
+
+/** Annex I "Content of the intermediate report", 3.1-3.35; `key` is set for the MVP fields. */
+export interface AnnexEntry {
+  annex: string;
+  /** Official Annex I name. */
+  label: string;
+  /** Field type from Annex II. */
+  type: string;
+  key?: IntermediateFieldKey;
+}
+
+export const INTERMEDIATE_ANNEX: ReadonlyArray<AnnexEntry> = [
+  { annex: '3.1', key: 'competentAuthorityReference', label: 'Incident reference code provided by the competent authority', type: 'Alphanumeric' },
+  { annex: '3.2', key: 'occurredAt', label: 'Date and time of occurrence of the major ICT-related incident', type: 'ISO 8601 UTC' },
+  { annex: '3.3', key: 'recoveredAt', label: 'Date and time when services, activities or operations have been recovered', type: 'ISO 8601 UTC' },
+  { annex: '3.4', key: 'clientsAffected', label: 'Number of clients affected', type: 'Numerical integer' },
+  { annex: '3.5', key: 'clientsAffectedPercent', label: 'Percentage of clients affected', type: 'Percentage' },
+  { annex: '3.6', label: 'Number of financial counterparts affected', type: 'Numerical integer' },
+  { annex: '3.7', label: 'Percentage of financial counterparts affected', type: 'Percentage' },
+  { annex: '3.8', label: 'Impact on relevant clients or financial counterparts', type: 'Boolean' },
+  { annex: '3.9', key: 'transactionsAffected', label: 'Number of affected transactions', type: 'Numerical integer' },
+  { annex: '3.10', key: 'transactionsAffectedPercent', label: 'Percentage of affected transactions', type: 'Percentage' },
+  { annex: '3.11', key: 'transactionsValue', label: 'Value of affected transactions', type: 'Monetary' },
+  {
+    annex: '3.12',
+    label: 'Information on whether the numbers are actual or estimates, or whether there has not been any impact',
+    type: 'Choice (multiple)',
+  },
+  { annex: '3.13', label: 'Reputational impact', type: 'Choice (multiple)' },
+  { annex: '3.14', label: 'Contextual information about the reputational impact', type: 'Alphanumeric' },
+  { annex: '3.15', key: 'duration', label: 'Duration of the major ICT-related incident', type: 'DD:HH:MM' },
+  { annex: '3.16', key: 'serviceDowntime', label: 'Service downtime', type: 'DD:HH:MM' },
+  {
+    annex: '3.17',
+    label: 'Information on whether the numbers for duration and service downtime are actual or estimates',
+    type: 'Choice',
+  },
+  { annex: '3.18', key: 'memberStateImpactTypes', label: 'Types of impact in the Member States', type: 'Choice (multiple)' },
+  {
+    annex: '3.19',
+    key: 'memberStateImpactDescription',
+    label: 'Description of how the major ICT-related incident has an impact in other Member States',
+    type: 'Alphanumeric',
+  },
+  {
+    annex: '3.20',
+    key: 'dataLosses',
+    label: 'Materiality thresholds for the classification criterion ‘Data losses’',
+    type: 'Choice (multiple)',
+  },
+  { annex: '3.21', label: 'Description of the data losses', type: 'Alphanumeric' },
+  { annex: '3.22', key: 'criticalServicesAffected', label: 'Classification criterion ‘Critical services affected’', type: 'Alphanumeric' },
+  { annex: '3.23', key: 'incidentTypes', label: 'Type of the major ICT-related incident', type: 'Choice (multiple)' },
+  { annex: '3.24', label: 'Other types of incidents', type: 'Alphanumeric' },
+  { annex: '3.25', label: 'Threats and techniques used by the threat actor', type: 'Choice (multiple)' },
+  { annex: '3.26', label: 'Other types of techniques', type: 'Alphanumeric' },
+  { annex: '3.27', label: 'Information about affected functional areas and business processes', type: 'Alphanumeric' },
+  { annex: '3.28', label: 'Affected infrastructure components supporting business processes', type: 'Choice' },
+  { annex: '3.29', label: 'Information about affected infrastructure components supporting business processes', type: 'Alphanumeric' },
+  { annex: '3.30', label: 'Impact on the financial interest of clients', type: 'Choice' },
+  { annex: '3.31', key: 'otherAuthoritiesReported', label: 'Reporting to other authorities', type: 'Choice (multiple)' },
+  { annex: '3.32', label: 'Specification of ‘other’ authorities', type: 'Alphanumeric' },
+  { annex: '3.33', label: 'Temporary actions/measures taken or planned to be taken to recover from the incident', type: 'Boolean' },
+  {
+    annex: '3.34',
+    key: 'temporaryActionsDescription',
+    label: 'Description of any temporary actions and measures taken or planned to be taken to recover from the incident',
+    type: 'Alphanumeric',
+  },
+  { annex: '3.35', label: 'Indicators of compromise', type: 'Alphanumeric' },
+];
+
+/** The implemented (MVP) intermediate fields, in Annex I order. */
+export const INTERMEDIATE_FIELDS: ReadonlyArray<{ key: IntermediateFieldKey; label: string; annex: string }> =
+  INTERMEDIATE_ANNEX.flatMap((e) => (e.key ? [{ key: e.key, label: e.label, annex: e.annex }] : []));
+
+/** Official choice values (Annex II) of the MVP choice fields. */
+export const MEMBER_STATE_IMPACT_TYPES = [
+  'clients',
+  'financial counterparts',
+  'branch of the financial entity',
+  'financial entities within the group carrying out activities in the respective Member State',
+  'financial market infrastructure',
+  'third-party providers that may be common to other financial entities',
+] as const;
+export const DATA_LOSS_TYPES = ['availability', 'authenticity', 'integrity', 'confidentiality'] as const;
+export const INCIDENT_TYPES = [
+  'Cybersecurity-related',
+  'Process failure',
+  'System failure',
+  'External event',
+  'Payment-related',
+  'Other (please specify)',
+] as const;
+export const OTHER_AUTHORITIES = [
+  'Police/Law Enforcement',
+  'CSIRT',
+  'Data Protection Authority',
+  'National Cybersecurity Agency',
+  'None',
+  'Other (please specify)',
+] as const;
+
+/** Implemented fields of a report kind, in Annex I order. */
+export const fieldsFor = (kind: ReportKind): ReadonlyArray<FieldInfo> =>
+  kind === 'intermediate' ? INTERMEDIATE_FIELDS : REPORT_FIELDS;
+
+/** A field of a body by key (the key comes from fieldsFor(body.kind)). */
+export const fieldOf = (body: ReportBody, key: string): ReportField<unknown> =>
+  (body as unknown as Record<string, ReportField<unknown>>)[key];
+
+/** Report fields stored as ISO timestamps (shown formatted). */
+export const TIME_FIELD_KEYS: ReadonlySet<string> = new Set(['detectedAt', 'classifiedMajorAt', 'occurredAt', 'recoveredAt']);

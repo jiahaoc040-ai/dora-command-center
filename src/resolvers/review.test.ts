@@ -458,3 +458,80 @@ describe('late reason at submission', () => {
     expect(verified.value.verified).toBe(true);
   });
 });
+
+describe('intermediate report flow', () => {
+  type SubRes = { ok: boolean; error?: string; value?: { submissions?: Array<Record<string, unknown>> } };
+  type V = Version & { kind: string };
+
+  it('initial submitted -> intermediate skeleton (3.1 from the submission) -> approved in the same chain -> submitted', async () => {
+    const initial = (await skeleton()) as V;
+    expect(initial.kind).toBe('initial');
+    const v1 = (await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 })).value!;
+
+    // Before the initial submission a new draft is still an initial notification.
+    expect(((await call<Res>('getReport', 'acc-x')).value as V).kind).toBe('initial');
+    const submitted = await call<SubRes>('submitReport', 'acc-approver', {
+      versionId: 'v1',
+      regulatorReference: 'BaFin-2026-0042',
+      submittedAt: new Date().toISOString(),
+    });
+    expect(submitted.value!.submissions![0]).toMatchObject({ versionId: 'v1', kind: 'initial' });
+
+    const v2 = (await skeleton()) as V;
+    expect(v2).toMatchObject({ versionId: 'v2', kind: 'intermediate', status: 'draft' });
+    expect(v2.body.competentAuthorityReference).toMatchObject({
+      value: 'BaFin-2026-0042',
+      status: 'verified',
+      evidenceIds: ['submission:v1'],
+    });
+    expect(v2.body.duration.value).toBeNull();
+
+    posted.length = 0;
+    expect((await call<Res>('approveReport', 'acc-drafter', { versionId: 'v2', acknowledgedUnknown: 16 })).error).toMatch(/Four-eyes/);
+    const a2 = await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 16 });
+    expect(a2.ok).toBe(true);
+    // One chain per case: the intermediate report links to the approved initial notification.
+    expect(a2.value!.prevHash).toBe(v1.hash);
+    expect(JSON.stringify(posted[0].body)).toMatch(/DORA intermediate report v2 approved by Alex Approver/);
+
+    const verified = await call<{ ok: boolean; value: { verified: boolean; prevHashMatches: boolean } }>('verifyReport', 'acc-x', {
+      versionId: 'v2',
+    });
+    expect(verified.value).toMatchObject({ verified: true, prevHashMatches: true });
+
+    posted.length = 0;
+    const s2 = await call<SubRes>('submitReport', 'acc-approver', {
+      versionId: 'v2',
+      regulatorReference: 'BaFin-2026-0042',
+      submittedAt: new Date().toISOString(),
+    });
+    expect(s2.ok).toBe(true);
+    expect(s2.value!.submissions!.map((s) => [s.versionId, s.kind])).toEqual([
+      ['v1', 'initial'],
+      ['v2', 'intermediate'],
+    ]);
+    expect(JSON.stringify(posted[0].body)).toMatch(/DORA intermediate report v2 submitted to the regulator by Alex Approver/);
+
+    const v2verify = await call<{ ok: boolean; value: { verified: boolean; submission: { verified: boolean } } }>('verifyReport', 'acc-x', {
+      versionId: 'v2',
+    });
+    expect(v2verify.value).toMatchObject({ verified: true, submission: { verified: true } });
+  });
+
+  it('"newest approved" is checked per report kind', async () => {
+    await skeleton();
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R-1', submittedAt: new Date().toISOString() });
+    await skeleton();
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v2', acknowledgedUnknown: 16 });
+    // v1 (initial) is already submitted; v2 is the newest approved intermediate report.
+    expect(
+      (await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R-1', submittedAt: new Date().toISOString() }))
+        .error,
+    ).toMatch(/already recorded/);
+    expect(
+      (await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v2', regulatorReference: 'R-1', submittedAt: new Date().toISOString() }))
+        .ok,
+    ).toBe(true);
+  });
+});

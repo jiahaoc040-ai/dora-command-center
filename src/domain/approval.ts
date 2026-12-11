@@ -2,7 +2,7 @@
  * Review rules for report versions (pure). Enforced by the resolvers; the
  * panel uses the same messages.
  */
-import { requesterOf, statusCounts, type ReportReview, type ReportVersion } from './reportFields';
+import { REPORT_KIND_LABEL, requesterOf, statusCounts, type ReportReview, type ReportVersion } from './reportFields';
 
 export const FOUR_EYES_MESSAGE = 'Four-eyes rule: the person who requested this draft cannot approve it.';
 export const REVIEW_REASON_MAX = 2000;
@@ -12,21 +12,22 @@ export const EDIT_PERMISSION_MESSAGE = 'You need Edit issue permission to approv
 export const LATE_REASON_MIN = 20;
 
 /**
- * An approval is a late submission when it happens after the initial
- * deadline and no earlier version was approved (approving a correction after
- * the first submission is not a late submission).
+ * An approval is a late submission when it happens after the deadline of its
+ * report kind and no earlier version of that kind was approved (approving a
+ * correction after the first submission is not a late submission).
  */
-export function isLateSubmission(initialDeadline: Date, approvedAt: Date, hasEarlierApproval: boolean): boolean {
-  return !hasEarlierApproval && approvedAt.getTime() > initialDeadline.getTime();
+export function isLateSubmission(deadline: Date, approvedAt: Date, hasEarlierApproval: boolean): boolean {
+  return !hasEarlierApproval && approvedAt.getTime() > deadline.getTime();
 }
 
-export function checkLateReason(late: boolean, reason: unknown): Check {
+/** `report`: which report is overdue, for the message. */
+export function checkLateReason(late: boolean, reason: unknown, report = 'initial notification'): Check {
   if (!late) return { ok: true };
   const text = typeof reason === 'string' ? reason.trim() : '';
   if (text.length < LATE_REASON_MIN) {
     return {
       ok: false,
-      error: `The initial notification is overdue: a reason for late submission of at least ${LATE_REASON_MIN} characters is required.`,
+      error: `The ${report} is overdue: a reason for late submission of at least ${LATE_REASON_MIN} characters is required.`,
     };
   }
   if (text.length > REVIEW_REASON_MAX) {
@@ -77,7 +78,7 @@ export function checkApproval(r: ApprovalRequest): Check {
       error: `Acknowledge that ${unknown} fields are unknown and will be reported later before approving.`,
     };
   }
-  return checkLateReason(r.late === true, r.lateReason);
+  return checkLateReason(r.late === true, r.lateReason, REPORT_KIND_LABEL[r.version.kind]);
 }
 
 export function checkRequestChanges(v: ReportVersion, latestVersionId: string | undefined, reason: unknown): Check {

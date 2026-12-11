@@ -2,11 +2,11 @@
  * Pure helpers for the Rovo actions: which issue an invocation is about, and
  * what get-case-context returns. No Forge dependencies.
  */
-import { computeDeadlines } from './deadlines';
 import type { EvidenceRecord, EvidenceSource } from './evidence';
-import { parseJiraDateTime } from './jiraDate';
+import { INTERMEDIATE_BACKEND_FIELDS } from './intermediateReport';
 import { MAJOR_CRITERIA, panelState, type RegulatoryCase } from './regulatoryCase';
 import { BACKEND_FIELDS } from './report';
+import { caseDeadlines, firstSubmission, nextReport, type ReportStage } from './submission';
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
 
@@ -56,6 +56,7 @@ export type ActionErrorCode =
   | 'CASE_NOT_OPEN'
   | 'CASE_NOT_CLASSIFIED'
   | 'EVIDENCE_NOT_COLLECTED'
+  | 'INITIAL_NOT_SUBMITTED'
   | 'SCHEMA_INVALID'
   | 'STORAGE_ERROR'
   | 'INTERNAL_ERROR';
@@ -97,9 +98,16 @@ export interface CaseContext {
     items: Array<{ id: string; source: EvidenceSource; title: string; url: string; excerpt: string; status?: string }>;
     warnings: string[];
   };
-  /** Fields the backend overwrites; the agent may leave them out. */
-  backendSetFields: string[];
+  /** Fields the backend overwrites, per report kind; the agent may leave them out. */
+  backendSetFields: { initial: string[]; intermediate: string[] };
   latestReportVersionId: string | null;
+  /** First submission of the initial notification to the regulator, or null. */
+  initialSubmission: { versionId: string; regulatorReference: string; submittedAt: string } | null;
+  /**
+   * The report due next: 'initial' until the initial notification is
+   * submitted, then 'intermediate', then 'final' (not implemented).
+   */
+  nextReport: ReportStage;
 }
 
 /**
@@ -122,12 +130,9 @@ export function buildCaseContext(
     return actionError('EVIDENCE_NOT_COLLECTED', `No evidence has been collected for ${issueKey}. Click "Collect evidence" in the DORA Command Center panel first.`);
   }
 
-  const awareness = parseJiraDateTime(regulatoryCase.awarenessAt);
-  const classified = parseJiraDateTime(regulatoryCase.classifiedMajorAt);
-  if (!awareness || !classified) {
-    return actionError('INTERNAL_ERROR', `Stored case timestamps for ${issueKey} cannot be parsed`);
-  }
-  const d = computeDeadlines({ awarenessAt: awareness, classifiedMajorAt: classified });
+  const d = caseDeadlines(regulatoryCase);
+  if (!d) return actionError('INTERNAL_ERROR', `Stored case timestamps for ${issueKey} cannot be parsed`);
+  const initial = firstSubmission(regulatoryCase.submissions, 'initial');
   const label = (id: string) => MAJOR_CRITERIA.find((c) => c.id === id)?.label ?? id;
 
   return {
@@ -164,7 +169,11 @@ export function buildCaseContext(
       })),
       warnings: (evidence.warnings ?? []).map((w) => `${w.source}${w.ref ? ` ${w.ref}` : ''}: ${w.message}`),
     },
-    backendSetFields: [...BACKEND_FIELDS],
+    backendSetFields: { initial: [...BACKEND_FIELDS], intermediate: [...INTERMEDIATE_BACKEND_FIELDS] },
     latestReportVersionId: regulatoryCase.reportVersionIds?.at(-1) ?? null,
+    initialSubmission: initial
+      ? { versionId: initial.versionId, regulatorReference: initial.regulatorReference, submittedAt: initial.submittedAt }
+      : null,
+    nextReport: nextReport(regulatoryCase.submissions),
   };
 }

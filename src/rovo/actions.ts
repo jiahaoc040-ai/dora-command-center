@@ -2,7 +2,7 @@
  * Rovo actions for the DORA Reporting Officer agent.
  *
  *   get-case-context   (GET)    case summary, deadlines, evidence registry
- *   save-report-draft  (CREATE) validate + store an initial notification draft
+ *   save-report-draft  (CREATE) validate + store an initial notification or intermediate report draft
  *
  * Every handler returns a structured result and never throws:
  * { ok: true, ... } or { ok: false, errorCode, message, errors? }.
@@ -16,6 +16,8 @@ import api, { authorize, route } from '@forge/api';
 import { actionError, buildCaseContext, resolveIssueKey, type ActionError } from '../domain/agentContext';
 import { resolveCaller } from './caller';
 import { statusCounts, validateReportDraft } from '../domain/report';
+import { INITIAL_NOT_SUBMITTED_MESSAGE } from '../domain/intermediateReport';
+import { firstSubmission } from '../domain/submission';
 import { panelState } from '../domain/regulatoryCase';
 import { getEvidence, getRegulatoryCase, saveReportVersion } from '../storage';
 
@@ -71,6 +73,15 @@ export async function getCaseContext(payload: unknown, _context?: ActionContext)
   }
 }
 
+/** The `kind` in a report JSON string, if it parses (validation reports any JSON error). */
+function draftKindOf(reportJson: string): unknown {
+  try {
+    return (JSON.parse(reportJson) as { kind?: unknown } | null)?.kind;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function saveReportDraft(payload: unknown, context?: ActionContext) {
   try {
     // requestedBy: /myself as the user, then the function context; never the payload.
@@ -97,17 +108,24 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
       return actionError('EVIDENCE_NOT_COLLECTED', `No evidence has been collected for ${issueKey}.`);
     }
 
-    const reportJson = (payload as { reportJson?: unknown } | null)?.reportJson;
+    const { reportJson, kind } = (payload ?? {}) as { reportJson?: unknown; kind?: unknown };
     if (typeof reportJson !== 'string' || reportJson.trim() === '') {
       return actionError('SCHEMA_INVALID', 'reportJson is required: the full report as a JSON string', [
         'reportJson: required string',
       ]);
     }
 
-    const validated = validateReportDraft(reportJson, {
-      regulatoryCase: c.value,
-      evidenceIds: new Set(ev.value.items.map((e) => e.id)),
-    });
+    // Empty kind input = not given: the report JSON's own kind decides.
+    const requestedKind = typeof kind === 'string' && kind.trim() === '' ? undefined : kind;
+    const initialSubmission = firstSubmission(c.value.submissions, 'initial');
+    if (!initialSubmission && (requestedKind ?? draftKindOf(reportJson)) === 'intermediate') {
+      return actionError('INITIAL_NOT_SUBMITTED', INITIAL_NOT_SUBMITTED_MESSAGE);
+    }
+    const validated = validateReportDraft(
+      reportJson,
+      { regulatoryCase: c.value, evidenceIds: new Set(ev.value.items.map((e) => e.id)), initialSubmission },
+      requestedKind,
+    );
     if (!validated.ok) {
       return actionError(
         'SCHEMA_INVALID',
@@ -123,6 +141,7 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
     return {
       ok: true,
       issueKey,
+      kind: version.kind,
       versionId: version.versionId,
       counts: statusCounts(version.body),
       missingInformation: version.body.missingInformation,

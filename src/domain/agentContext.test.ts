@@ -87,8 +87,31 @@ describe('buildCaseContext', () => {
       },
     ]);
     expect(r.evidence.warnings).toEqual(['confluence-page: Search failed: 403']);
-    expect(r.backendSetFields).toEqual(['incidentReferenceCode', 'detectedAt', 'classifiedMajorAt', 'classificationCriteria']);
+    expect(r.backendSetFields).toEqual({
+      initial: ['incidentReferenceCode', 'detectedAt', 'classifiedMajorAt', 'classificationCriteria'],
+      intermediate: ['competentAuthorityReference', 'duration'],
+    });
     expect(r.latestReportVersionId).toBe('v2');
+    expect(r.initialSubmission).toBeNull();
+    expect(r.nextReport).toBe('initial');
+  });
+
+  it('after the initial submission: its reference, nextReport intermediate, intermediate deadline from submission', () => {
+    const submission = {
+      versionId: 'v2',
+      versionHash: 'a'.repeat(64),
+      regulatorReference: 'BaFin-2026-0042',
+      submittedAt: '2026-12-10T12:00:00.000Z',
+      submittedBy: 'acc-submitter',
+      submissionHash: 'b'.repeat(64),
+      kind: 'initial' as const,
+    };
+    const r = buildCaseContext('NBOPS-1', { ...classified, reportVersionIds: ['v1', 'v2'], submissions: [submission] }, evidence);
+    if (!r.ok) throw new Error(r.message);
+    expect(r.initialSubmission).toEqual({ versionId: 'v2', regulatorReference: 'BaFin-2026-0042', submittedAt: '2026-12-10T12:00:00.000Z' });
+    expect(r.nextReport).toBe('intermediate');
+    expect(r.deadlines.intermediate).toBe('2026-12-13T12:00:00.000Z');
+    expect(r.deadlines.intermediateBasis).toBe('submitted');
   });
 });
 

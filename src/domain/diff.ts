@@ -1,15 +1,16 @@
 /**
  * Version history (pure, used by the panel): field-by-field comparison of two
- * report versions (Annex I 2.1-2.10) and the approved hash chain.
+ * report versions of the same kind (Annex I fields) and the approved hash
+ * chain, which runs across kinds (initial, then intermediate).
  *
  * No node:crypto here: the chain check compares the stored hash / prevHash
  * links only. Recomputing a hash is Verify integrity (resolver).
  */
-import { REPORT_FIELDS, type FieldStatus, type InitialNotification, type ReportField, type ReportFieldKey, type ReportVersion } from './reportFields';
+import { fieldOf, fieldsFor, type FieldStatus, type ReportBody, type ReportVersion } from './reportFields';
 import type { Submission } from './submission';
 
 export interface FieldChange {
-  key: ReportFieldKey;
+  key: string;
   annex: string;
   label: string;
   /** Set when the value differs. */
@@ -35,12 +36,16 @@ function stable(value: unknown): string {
 
 export const sameValue = (a: unknown, b: unknown): boolean => stable(a) === stable(b);
 
-/** The fields 2.1-2.10 that changed from `from` to `to`, in Annex I order; unchanged fields are left out. */
-export function diffReports(from: InitialNotification, to: InitialNotification): FieldChange[] {
+/**
+ * The fields that changed from `from` to `to`, in Annex I order; unchanged
+ * fields are left out. Null when the two are different report kinds.
+ */
+export function diffReports(from: ReportBody, to: ReportBody): FieldChange[] | null {
+  if (from.kind !== to.kind) return null;
   const changes: FieldChange[] = [];
-  for (const { key, annex, label } of REPORT_FIELDS) {
-    const a = from[key] as ReportField<unknown>;
-    const b = to[key] as ReportField<unknown>;
+  for (const { key, annex, label } of fieldsFor(to.kind)) {
+    const a = fieldOf(from, key);
+    const b = fieldOf(to, key);
     const before = new Set(a.evidenceIds);
     const after = new Set(b.evidenceIds);
     const change: FieldChange = {
@@ -59,11 +64,15 @@ export function diffReports(from: InitialNotification, to: InitialNotification):
   return changes;
 }
 
-/** Default comparison: the previous version against the latest (the latest alone when there is one). */
-export function defaultComparePair(versionIds: string[]): { from: string; to: string } | null {
-  if (versionIds.length === 0) return null;
-  const to = versionIds[versionIds.length - 1];
-  return { from: versionIds[versionIds.length - 2] ?? to, to };
+/**
+ * Default comparison: the previous version of the same kind against the
+ * latest (the latest alone when it is the only one of its kind).
+ */
+export function defaultComparePair(versions: Array<Pick<ReportVersion, 'versionId' | 'kind'>>): { from: string; to: string } | null {
+  const latest = versions.at(-1);
+  if (!latest) return null;
+  const sameKind = versions.filter((v) => v.kind === latest.kind);
+  return { from: (sameKind.at(-2) ?? latest).versionId, to: latest.versionId };
 }
 
 /** First 12 hex characters of a hash, for display. */

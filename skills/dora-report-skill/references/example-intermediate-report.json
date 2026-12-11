@@ -1,0 +1,48 @@
+{
+  "kind": "intermediate",
+  "competentAuthorityReference": { "value": "REG-2026-0101", "evidenceIds": ["submission:v2"], "status": "verified", "note": "From the submission record of initial notification v2" },
+  "occurredAt": { "value": "2026-11-03T08:05:00Z", "evidenceIds": ["E1"], "status": "verified" },
+  "recoveredAt": { "value": "2026-11-03T09:50:00Z", "evidenceIds": ["E3"], "status": "verified" },
+  "clientsAffected": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "clientsAffectedPercent": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "transactionsAffected": { "value": 12000, "evidenceIds": ["E1"], "status": "verified" },
+  "transactionsAffectedPercent": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "transactionsValue": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "duration": { "value": "00:01:45", "evidenceIds": ["E1", "E3"], "status": "verified", "note": "Computed by the backend" },
+  "serviceDowntime": {
+    "value": "00:01:45",
+    "evidenceIds": ["E1", "E3"],
+    "status": "inferred",
+    "note": "E1 gives the start of the outage and E3 the recovery; card payments were declined throughout."
+  },
+  "memberStateImpactTypes": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "memberStateImpactDescription": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "dataLosses": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "criticalServicesAffected": {
+    "value": "Card authorisation service: card payments at the point of sale and online were declined.",
+    "evidenceIds": ["E1"],
+    "status": "verified"
+  },
+  "incidentTypes": {
+    "value": ["System failure"],
+    "evidenceIds": ["E3"],
+    "status": "inferred",
+    "note": "E3 attributes the outage to a failed TLS certificate rotation, not to an attack or an external event."
+  },
+  "otherAuthoritiesReported": { "value": null, "evidenceIds": [], "status": "unknown" },
+  "temporaryActionsDescription": {
+    "value": "The expired certificate on the authorisation gateway was replaced manually and authorisation traffic was restored at 09:50 UTC.",
+    "evidenceIds": ["E3"],
+    "status": "verified"
+  },
+  "missingInformation": [
+    "Number of clients affected (Annex I 3.4): not in the evidence; ask the payments service owner.",
+    "Percentage of clients affected (Annex I 3.5): the number of clients of the service is not in the evidence; ask the payments service owner.",
+    "Percentage of affected transactions (Annex I 3.10): the daily average number of transactions is not in the evidence; ask the payments service owner.",
+    "Value of affected transactions (Annex I 3.11): not in the evidence; ask finance or the payments service owner.",
+    "Types of impact in the Member States (Annex I 3.18): no evidence lists affected Member States; ask the payments service owner.",
+    "Description of the impact in other Member States (Annex I 3.19): see 3.18.",
+    "Data losses (Annex I 3.20): not stated in the evidence; ask the information security officer.",
+    "Reporting to other authorities (Annex I 3.31): not stated in the evidence; ask the compliance officer."
+  ]
+}

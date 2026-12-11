@@ -10,10 +10,11 @@ modules:
   rovo:agent:
     - key: dora-reporting-officer
       name: DORA Reporting Officer
-      description: Drafts the DORA initial notification for a major ICT incident from the regulatory case and its collected evidence, citing evidence for every field.
+      description: Drafts the DORA initial notification and intermediate report for a major ICT incident from the regulatory case and its collected evidence, citing evidence for every field.
       prompt: resource:agent-prompts;dora-reporting-officer.txt
       conversationStarters:
         - Draft the DORA initial notification for this incident
+        - Draft the DORA intermediate report for this incident
         - What evidence is still missing?
         - Explain which classification criteria are met
       actions:
@@ -35,8 +36,8 @@ modules:
       function: get-case-context-fn
       actionVerb: GET
       description: >-
-        Returns the DORA regulatory case of the Jira incident in context: classification, the three
-        reporting deadlines and the collected evidence (id, source, title, url, excerpt). Call it first.
+        Returns the DORA case of the Jira incident in context: classification, deadlines, collected
+        evidence, the initial notification's submission and nextReport (the report to draft). Call it first.
       inputs:
         issueKey:
           title: Jira issue key
@@ -48,9 +49,8 @@ modules:
       function: save-report-draft-fn
       actionVerb: CREATE
       description: >-
-        Validates a DORA initial notification draft (JSON) against the report schema and the collected
-        evidence, and saves it as a new draft version on the regulatory case. Returns the version id,
-        or SCHEMA_INVALID with the list of errors to fix.
+        Validates a DORA initial or intermediate report draft (JSON) against the schema and the collected
+        evidence and saves it as a new draft version. Returns the version id, or SCHEMA_INVALID with errors.
       inputs:
         issueKey:
           title: Jira issue key
@@ -61,7 +61,12 @@ modules:
           title: Report JSON
           type: string
           required: true
-          description: The complete initial notification as a JSON string matching the dora-report-skill schema.
+          description: The complete report as a JSON string matching the dora-report-skill schema for its kind.
+        kind:
+          title: Report kind
+          type: string
+          required: false
+          description: initial or intermediate (the nextReport from get-case-context). Must match the kind in reportJson.
   function:
     - key: resolver
       handler: index.handler

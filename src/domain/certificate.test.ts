@@ -11,7 +11,9 @@ import {
   type CertificateInput,
 } from './certificate';
 import type { SubmissionContent } from './submission';
-import type { InitialNotification, ReportVersion } from './reportFields';
+import type { InitialNotification, IntermediateReport, ReportVersion } from './reportFields';
+import { approvedChain } from './diff';
+import { generateIntermediateSkeleton } from './intermediateReport';
 
 const unknown = { value: null, evidenceIds: [], status: 'unknown' as const };
 const body: InitialNotification = {
@@ -28,7 +30,7 @@ const body: InitialNotification = {
   otherInformation: unknown,
   missingInformation: ['Member States affected'],
 };
-const input = (): CertificateInput => ({
+const input = (): CertificateInput & { body: InitialNotification } => ({
   body: structuredClone(body),
   approvedBy: 'acc-approver',
   approvedAt: '2026-12-10T11:00:00.000Z',
@@ -113,7 +115,7 @@ describe('approveVersion / verifyVersion', () => {
   it('a value edited in storage is a mismatch naming the field', () => {
     const approved = approveVersion(draft, 'acc-approver', '2026-12-10T11:00:00.000Z', prev);
     const tampered = structuredClone(approved);
-    tampered.body.description.value = 'Something else';
+    (tampered.body as InitialNotification).description.value = 'Something else';
     const r = verifyVersion(tampered, prev);
     expect(r.verified).toBe(false);
     expect(r.storedHash).toBe(approved.hash);
@@ -216,5 +218,82 @@ describe('submission hash', () => {
       submission: { verified: false },
     });
     expect('submission' in verifyVersion(approved, null)).toBe(false);
+  });
+});
+
+describe('one hash chain across report kinds', () => {
+  const initialDraft: ReportVersion = {
+    versionId: 'v1',
+    kind: 'initial',
+    body: structuredClone(body),
+    status: 'draft',
+    draftedBy: 'rovo-agent',
+    requestedBy: 'acc-requester',
+    createdAt: '2026-12-10T10:30:00.000Z',
+    prevHash: null,
+  };
+  const initial = approveVersion(initialDraft, 'acc-approver', '2026-12-10T11:00:00.000Z', null);
+  const intermediateBody = generateIntermediateSkeleton(
+    createSubmission({
+      versionId: 'v1',
+      versionHash: initial.hash!,
+      regulatorReference: 'BaFin-2026-0042',
+      submittedAt: '2026-12-10T11:30:00.000Z',
+      submittedBy: 'acc-submitter',
+      kind: 'initial',
+    }),
+  );
+  const intermediateDraft: ReportVersion = {
+    ...initialDraft,
+    versionId: 'v2',
+    kind: 'intermediate',
+    body: intermediateBody,
+    createdAt: '2026-12-11T08:00:00.000Z',
+  };
+  // prevHash of the intermediate report = hash of the approved initial notification.
+  const intermediate = approveVersion(intermediateDraft, 'acc-approver', '2026-12-11T09:00:00.000Z', initial.hash!);
+
+  it('the intermediate report links to the approved initial notification and both verify', () => {
+    expect(intermediate.prevHash).toBe(initial.hash);
+    expect(verifyVersion(initial, null).verified).toBe(true);
+    expect(verifyVersion(intermediate, initial.hash!).verified).toBe(true);
+    expect(approvedChain([initial, intermediate])).toEqual({
+      links: [
+        { versionId: 'v1', hash: initial.hash, prevHash: null, linked: true },
+        { versionId: 'v2', hash: intermediate.hash, prevHash: initial.hash, linked: true },
+      ],
+      broken: false,
+    });
+  });
+
+  it('editing the initial notification after the intermediate was approved breaks the chain', () => {
+    const tampered = { ...initial, hash: sha256Hex('tampered') };
+    expect(verifyVersion(intermediate, tampered.hash).prevHashMatches).toBe(false);
+    expect(approvedChain([tampered, intermediate]).broken).toBe(true);
+  });
+
+  it('an intermediate body edited in storage names the field', () => {
+    const edited = structuredClone(intermediate);
+    (edited.body as IntermediateReport).transactionsValue = { value: 1_000_000, evidenceIds: ['E1'], status: 'verified' };
+    expect(verifyVersion(edited, initial.hash!)).toMatchObject({ verified: false, mismatchedFields: ['body.transactionsValue'] });
+  });
+
+  it('the submission kind is hashed when present; a record without kind (before intermediate reports) still verifies', () => {
+    const c = {
+      versionId: 'v2',
+      versionHash: intermediate.hash!,
+      regulatorReference: 'BaFin-2026-0042',
+      submittedAt: '2026-12-12T08:00:00.000Z',
+      submittedBy: 'acc-submitter',
+    };
+    expect(submissionHash({ ...c, kind: 'intermediate' })).not.toBe(submissionHash(c));
+    expect(verifySubmission(createSubmission({ ...c, kind: 'intermediate' }), intermediate).verified).toBe(true);
+    // a record claiming another kind than the version does not verify
+    expect(verifySubmission(createSubmission({ ...c, kind: 'initial' }), intermediate)).toMatchObject({
+      verified: false,
+      versionHashMatches: false,
+    });
+    const legacy = createSubmission({ ...c, versionId: 'v1', versionHash: initial.hash! });
+    expect(verifySubmission(legacy, initial).verified).toBe(true);
   });
 });

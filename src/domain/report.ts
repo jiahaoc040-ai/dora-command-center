@@ -1,21 +1,29 @@
 /**
- * DORA initial notification draft: schema, validation, backend overrides and
- * the no-Rovo skeleton generator. Pure (zod only), shared by the Rovo action
- * save-report-draft and the panel's "Generate skeleton" resolver, so both
- * paths store exactly the same shape.
+ * DORA report drafts: schema, validation, backend overrides and the no-Rovo
+ * skeleton generator for the initial notification, and the entry points that
+ * route a draft to its kind (intermediate: intermediateReport.ts). Pure (zod
+ * only), shared by the Rovo action save-report-draft and the panel's
+ * "Generate skeleton" resolver, so both paths store exactly the same shape.
  *
- * Field numbers follow Annex I (initial notification) of the DORA incident
- * reporting ITS, as given in the product spec.
+ * Field numbers and names follow Annex I of Commission Implementing
+ * Regulation (EU) 2025/302 (docs/its-2025-302.pdf).
  */
 import { z } from 'zod';
 import type { RegulatoryCase } from './regulatoryCase';
+import type { Submission } from './submission';
+import { validateIntermediateDraft } from './intermediateReport';
+import { completeMissingInformation, fieldRuleErrors, fieldSchema, invalid, unknownField, zodErrors, type ValidationResult } from './reportRules';
 
 export {
   REPORT_FIELDS,
+  REPORT_KIND_LABEL,
   requesterOf,
   statusCounts,
   type DraftedBy,
   type FieldStatus,
+  type IntermediateReport,
+  type ReportBody,
+  type ReportKind,
   type ReportReview,
   type ReportStatus,
   type InitialNotification,
@@ -23,14 +31,8 @@ export {
   type ReportFieldKey,
   type ReportVersion,
 } from './reportFields';
-import {
-  REPORT_FIELDS,
-  type DraftedBy,
-  type InitialNotification,
-  type ReportField,
-  type ReportFieldKey,
-  type ReportVersion,
-} from './reportFields';
+export { completeMissingInformation, type ValidationResult } from './reportRules';
+import type { DraftedBy, InitialNotification, ReportBody, ReportFieldKey, ReportKind, ReportVersion } from './reportFields';
 
 /** Fields the backend always sets from the regulatory case; agent values are discarded. */
 export const BACKEND_FIELDS = [
@@ -40,23 +42,13 @@ export const BACKEND_FIELDS = [
   'classificationCriteria',
 ] as const satisfies ReadonlyArray<ReportFieldKey>;
 
-const isBackendField = (key: ReportFieldKey): boolean => (BACKEND_FIELDS as ReadonlyArray<string>).includes(key);
-
 // ---------------------------------------------------------------------------
 // zod schema
 // ---------------------------------------------------------------------------
 
-const fieldOf = <T extends z.ZodTypeAny>(value: T) =>
-  z.object({
-    value: value.nullable(),
-    evidenceIds: z.array(z.string()),
-    status: z.enum(['verified', 'inferred', 'unknown']),
-    note: z.string().optional(),
-  });
-
-const stringField = fieldOf(z.string());
-const stringListField = fieldOf(z.array(z.string()));
-const booleanField = fieldOf(z.boolean());
+const stringField = fieldSchema(z.string());
+const stringListField = fieldSchema(z.array(z.string()));
+const booleanField = fieldSchema(z.boolean());
 
 export const InitialNotificationSchema = z.object({
   kind: z.literal('initial'),
@@ -85,7 +77,7 @@ const AgentDraftSchema = InitialNotificationSchema.extend({
   missingInformation: z.array(z.string()).default([]),
 });
 
-/** JSON Schema for the skill's references/schema.json (kept in sync by a unit test). */
+/** JSON Schema of the initial notification for the skill's references/schema.json (kept in sync by a unit test). */
 export function reportJsonSchema(): unknown {
   return z.toJSONSchema(InitialNotificationSchema);
 }
@@ -98,14 +90,8 @@ export interface ReportContext {
   regulatoryCase: RegulatoryCase;
   /** Ids in the case's evidence registry (E1, E2...). */
   evidenceIds: ReadonlySet<string>;
-}
-
-export type ValidationResult =
-  | { ok: true; body: InitialNotification }
-  | { ok: false; errorCode: 'SCHEMA_INVALID'; errors: string[] };
-
-function invalid(errors: string[]): ValidationResult {
-  return { ok: false, errorCode: 'SCHEMA_INVALID', errors };
+  /** First submission of the initial notification; required for intermediate drafts. */
+  initialSubmission?: Submission | null;
 }
 
 /** Values the backend owns, from the regulatory case. */
@@ -123,25 +109,24 @@ export function backendFields(c: RegulatoryCase): Pick<InitialNotification, (typ
   };
 }
 
-function hasValue(v: unknown): boolean {
-  if (v === null || v === undefined) return false;
-  if (typeof v === 'string') return v.trim() !== '';
-  if (Array.isArray(v)) return v.length > 0;
-  return true;
-}
+const REPORT_KINDS: ReadonlyArray<string> = ['initial', 'intermediate'];
 
 /**
  * Parses and validates a draft, applies the backend overrides and completes
  * missingInformation. Errors are written for the agent to act on: each names
  * the field and what to change.
  *
- * Rules: (1) valid JSON matching the schema; (2) every evidence id exists in
- * the registry; (3) verified/inferred cite >= 1 evidence id and have a value,
- * inferred also explains itself in `note`; unknown has value null and no ids;
- * (4) backend fields are overwritten from the case; (5) every unknown field
- * is listed in missingInformation (de-duplicated).
+ * The kind is `kind` when given, else the draft's own `kind` ("initial" when
+ * absent); the two must agree.
+ *
+ * Rules: (1) valid JSON matching the kind's schema; (2) every evidence id
+ * exists in the registry; (3) verified/inferred cite >= 1 evidence id and have
+ * a value, inferred also explains itself in `note`; unknown has value null and
+ * no ids; (4) backend fields are overwritten (initial: from the case;
+ * intermediate: 3.1 from the initial submission record, 3.15 computed);
+ * (5) every unknown field is listed in missingInformation (de-duplicated).
  */
-export function validateReportDraft(input: unknown, ctx: ReportContext): ValidationResult {
+export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: unknown): ValidationResult {
   let parsedJson: unknown = input;
   if (typeof input === 'string') {
     try {
@@ -150,59 +135,29 @@ export function validateReportDraft(input: unknown, ctx: ReportContext): Validat
       return invalid([`reportJson is not valid JSON: ${e instanceof Error ? e.message : String(e)}`]);
     }
   }
+  const bodyKind = (parsedJson as { kind?: unknown } | null)?.kind;
+  if (kind !== undefined && !REPORT_KINDS.includes(kind as string)) {
+    return invalid([`kind: must be "initial" or "intermediate", not ${JSON.stringify(kind)}`]);
+  }
+  if (kind !== undefined && bodyKind !== undefined && bodyKind !== kind) {
+    return invalid([`kind: the input kind "${String(kind)}" does not match the report's kind ${JSON.stringify(bodyKind)}`]);
+  }
+  const resolved = (kind ?? bodyKind ?? 'initial') as ReportKind;
+  if (resolved === 'intermediate') {
+    const withKind = parsedJson && typeof parsedJson === 'object' ? { kind: 'intermediate', ...parsedJson } : parsedJson;
+    return validateIntermediateDraft(withKind, {
+      evidenceIds: ctx.evidenceIds,
+      initialSubmission: ctx.initialSubmission ?? null,
+    });
+  }
 
   const parsed = AgentDraftSchema.safeParse(parsedJson);
-  if (!parsed.success) {
-    return invalid(
-      parsed.error.issues.map((i) => `${i.path.length ? i.path.join('.') : '(root)'}: ${i.message}`),
-    );
-  }
+  if (!parsed.success) return invalid(zodErrors(parsed.error));
 
   const body: InitialNotification = { ...parsed.data, ...backendFields(ctx.regulatoryCase) } as InitialNotification;
-
-  const errors: string[] = [];
-  const known = [...ctx.evidenceIds].join(', ') || 'none';
-  for (const { key } of REPORT_FIELDS) {
-    if (isBackendField(key)) continue;
-    const f = body[key] as ReportField<unknown>;
-    for (const id of f.evidenceIds) {
-      if (!ctx.evidenceIds.has(id)) errors.push(`${key}.evidenceIds: "${id}" is not in the evidence registry (valid: ${known})`);
-    }
-    if (f.status === 'unknown') {
-      if (f.value !== null) errors.push(`${key}: status "unknown" requires value null`);
-      if (f.evidenceIds.length > 0) errors.push(`${key}: status "unknown" requires an empty evidenceIds list`);
-    } else {
-      if (f.evidenceIds.length === 0) errors.push(`${key}: status "${f.status}" must cite at least one evidence id`);
-      if (!hasValue(f.value)) errors.push(`${key}: status "${f.status}" requires a non-empty value; use status "unknown" instead`);
-      if (f.status === 'inferred' && !f.note?.trim()) errors.push(`${key}: status "inferred" requires a note explaining the inference`);
-    }
-  }
+  const errors = fieldRuleErrors(body, BACKEND_FIELDS, ctx.evidenceIds);
   if (errors.length) return invalid(errors);
-
   return { ok: true, body: { ...body, missingInformation: completeMissingInformation(body) } };
-}
-
-/** Agent entries first (trimmed, de-duplicated), then one entry per unknown field not already mentioned. */
-export function completeMissingInformation(body: InitialNotification): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const push = (s: string) => {
-    const t = s.trim();
-    if (t && !seen.has(t.toLowerCase())) {
-      seen.add(t.toLowerCase());
-      out.push(t);
-    }
-  };
-  body.missingInformation.forEach(push);
-  for (const { key, label, annex } of REPORT_FIELDS) {
-    if ((body[key] as ReportField<unknown>).status !== 'unknown') continue;
-    const mentioned = out.some((m) => {
-      const l = m.toLowerCase();
-      return l.includes(key.toLowerCase()) || l.includes(label.toLowerCase());
-    });
-    if (!mentioned) push(`${label} (Annex I ${annex}): not supported by collected evidence`);
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -215,8 +170,6 @@ export interface SkeletonEvidence {
   title: string;
   excerpt: string;
 }
-
-const unknownField = <T>(): ReportField<T> => ({ value: null, evidenceIds: [], status: 'unknown' });
 
 /**
  * A draft built only from what can be read directly: backend fields from the
@@ -269,14 +222,14 @@ export interface Drafter {
 
 export function newReportVersion(
   versionId: string,
-  body: InitialNotification,
+  body: ReportBody,
   draftedBy: DraftedBy,
   createdAt: string,
   drafter: Drafter = {},
 ): ReportVersion {
   return {
     versionId,
-    kind: 'initial',
+    kind: body.kind,
     body,
     status: 'draft',
     draftedBy,

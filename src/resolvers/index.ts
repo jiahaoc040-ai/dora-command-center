@@ -35,6 +35,7 @@ import {
 } from '../domain/evidence';
 import { buildRelevantPagesCql, extractKeywords } from '../domain/keywords';
 import { generateSkeleton, validateReportDraft } from '../domain/report';
+import { generateIntermediateSkeleton } from '../domain/intermediateReport';
 import {
   getEvidence,
   getLatestReport,
@@ -52,12 +53,10 @@ import {
   isLateSubmission,
   requestChangesVersion,
 } from '../domain/approval';
-import { computeDeadlines } from '../domain/deadlines';
-import { parseJiraDateTime } from '../domain/jiraDate';
 import { approveVersion, createSubmission, verifyVersion } from '../domain/certificate';
-import { checkSubmission, submissionFor } from '../domain/submission';
+import { caseDeadlines, checkSubmission, deadlineFor, draftKind, firstSubmission, submissionFor } from '../domain/submission';
 import { formatDualIso, resolveTimeZone, TIME_ZONE_ENV } from '../domain/time';
-import type { ReportVersion } from '../domain/reportFields';
+import { REPORT_KIND_LABEL, type ReportVersion } from '../domain/reportFields';
 import {
   DEMO_CLASSIFICATION,
   demoPages,
@@ -395,8 +394,9 @@ resolver.define('getReport', async ({ context }): Promise<ReportResult> => {
 
 /**
  * "Generate skeleton": a draft without Rovo, built only from the case and the
- * evidence (domain/report.ts generateSkeleton), validated by the same rules as
- * agent drafts and stored as a new version.
+ * evidence (initial: domain/report.ts generateSkeleton; once the initial
+ * notification is submitted, an intermediate report: generateIntermediateSkeleton),
+ * validated by the same rules as agent drafts and stored as a new version.
  */
 resolver.define('generateSkeleton', async ({ context }): Promise<ReportResult> => {
   const issueKey = issueKeyFromContext(context);
@@ -414,9 +414,15 @@ resolver.define('generateSkeleton', async ({ context }): Promise<ReportResult> =
     if (!ev.value || ev.value.items.length === 0) {
       return { ok: false, error: 'Collect evidence before drafting a report' };
     }
-    const validated = validateReportDraft(generateSkeleton(c.value, ev.value.items), {
+    const initialSubmission = firstSubmission(c.value.submissions, 'initial');
+    const skeleton =
+      draftKind(c.value.submissions) === 'intermediate' && initialSubmission
+        ? generateIntermediateSkeleton(initialSubmission)
+        : generateSkeleton(c.value, ev.value.items);
+    const validated = validateReportDraft(skeleton, {
       regulatoryCase: c.value,
       evidenceIds: new Set(ev.value.items.map((e) => e.id)),
+      initialSubmission,
     });
     if (!validated.ok) return { ok: false, error: `Skeleton failed validation: ${validated.errors.join('; ')}` };
     const version = await saveReportVersion(issueKey, validated.body, 'skeleton-generator', {
@@ -588,11 +594,10 @@ async function callerCanEditIssue(issueKey: string): Promise<boolean> {
   }
 }
 
-/** Initial deadline of a case, or null when its timestamps cannot be parsed. */
-function initialDeadlineOf(c: RegulatoryCase): Date | null {
-  const awareness = parseJiraDateTime(c.awarenessAt);
-  const classified = parseJiraDateTime(c.classifiedMajorAt);
-  return awareness && classified ? computeDeadlines({ awarenessAt: awareness, classifiedMajorAt: classified }).initialDeadline : null;
+/** Deadline of a report kind for a case, or null when the case timestamps cannot be parsed. */
+function deadlineOf(c: RegulatoryCase, kind: ReportVersion['kind']): Date | null {
+  const d = caseDeadlines(c);
+  return d ? deadlineFor(kind, d) : null;
 }
 
 const forbidden = () => ({ ok: false as const, error: EDIT_PERMISSION_MESSAGE, errorCode: 'FORBIDDEN' as const });
@@ -637,14 +642,15 @@ resolver.define('approveReport', async ({ payload, context }): Promise<ApproveRe
     const { regulatoryCase, version } = loaded.value;
 
     // Late submission (Delegated Regulation (EU) 2025/301 Art 5(3)): approving the
-    // first initial notification after its deadline needs a reason, stored and hashed.
+    // first version of a report kind after that kind's deadline needs a reason,
+    // stored and hashed. prevHash links to the previous approved version of any
+    // kind: one chain per case (initial, then intermediate).
     const approvedAt = new Date();
     const prev = await previousApproved(issueKey, regulatoryCase, version.versionId);
-    const awareness = parseJiraDateTime(regulatoryCase.awarenessAt);
-    const classified = parseJiraDateTime(regulatoryCase.classifiedMajorAt);
-    if (!awareness || !classified) return { ok: false, error: 'Stored case timestamps cannot be parsed' };
-    const { initialDeadline } = computeDeadlines({ awarenessAt: awareness, classifiedMajorAt: classified });
-    const late = isLateSubmission(initialDeadline, approvedAt, prev !== null);
+    const prevSameKind = await previousApproved(issueKey, regulatoryCase, version.versionId, version.kind);
+    const deadline = deadlineOf(regulatoryCase, version.kind);
+    if (!deadline) return { ok: false, error: 'Stored case timestamps cannot be parsed' };
+    const late = isLateSubmission(deadline, approvedAt, prevSameKind !== null);
 
     const check = checkApproval({
       version,
@@ -667,7 +673,7 @@ resolver.define('approveReport', async ({ payload, context }): Promise<ApproveRe
 
     const name = (await fetchDisplayName(approverId!)) ?? approverId!;
     const text =
-      `DORA initial notification ${approved.versionId} approved by ${name} at ` +
+      `DORA ${REPORT_KIND_LABEL[approved.kind]} ${approved.versionId} approved by ${name} at ` +
       `${formatDualIso(approved.approvedAt, entityTimeZone())}. SHA-256: ${approved.hash}`;
     const comment = await addIssueComment(issueKey, text).catch((e: unknown) => ({
       ok: false as const,
@@ -707,8 +713,8 @@ resolver.define('requestReportChanges', async ({ payload, context }): Promise<Ap
 });
 
 /**
- * Mark as submitted: records that the newest approved initial notification was
- * submitted to the regulator (reference, time, submitter from the resolver
+ * Mark as submitted: records that the newest approved version of its kind
+ * (initial notification or intermediate report) was submitted to the regulator (reference, time, submitter from the resolver
  * context) with submissionHash, on the case; then comments on the incident.
  * No four-eyes rule (approval already applied it); the same user check as approve.
  */
@@ -727,7 +733,7 @@ resolver.define('submitReport', async ({ payload, context }): Promise<SubmitResu
     const loaded = await loadVersion(issueKey, versionId);
     if (!loaded.ok) return loaded;
     const { regulatoryCase, version } = loaded.value;
-    const newest = await previousApproved(issueKey, regulatoryCase);
+    const newest = await previousApproved(issueKey, regulatoryCase, undefined, version.kind);
     const check = checkSubmission({
       version,
       isNewestApproved: newest?.versionId === version.versionId,
@@ -736,7 +742,7 @@ resolver.define('submitReport', async ({ payload, context }): Promise<SubmitResu
       regulatorReference,
       submittedAt,
       now: new Date(),
-      initialDeadline: initialDeadlineOf(regulatoryCase),
+      deadline: deadlineOf(regulatoryCase, version.kind),
       lateReason,
     });
     if (!check.ok) return check;
@@ -753,7 +759,7 @@ resolver.define('submitReport', async ({ payload, context }): Promise<SubmitResu
 
     const name = (await fetchDisplayName(submission.submittedBy)) ?? submission.submittedBy;
     const text =
-      `DORA initial notification ${submission.versionId} submitted to the regulator by ${name} at ` +
+      `DORA ${REPORT_KIND_LABEL[version.kind]} ${submission.versionId} submitted to the regulator by ${name} at ` +
       `${formatDualIso(submission.submittedAt, entityTimeZone())}. Reference: ${submission.regulatorReference}. ` +
       `Submission hash: ${submission.submissionHash}`;
     const comment = await addIssueComment(issueKey, text).catch((e: unknown) => ({

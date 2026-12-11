@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  caseDeadlines,
   checkSubmission,
+  draftKind,
   firstSubmission,
   isSubmittedLate,
+  latestSubmission,
+  nextReport,
   REGULATOR_REFERENCE_MAX,
+  stageProgress,
   submissionNeedsLateReason,
   type Submission,
   type SubmissionRequest,
 } from './submission';
+import type { DeadlineResult } from './deadlines';
 import type { ReportVersion } from './reportFields';
 
 const approved = (over: Partial<ReportVersion> = {}): ReportVersion =>
@@ -34,7 +40,7 @@ const req = (over: Partial<SubmissionRequest> = {}): SubmissionRequest => ({
   regulatorReference: ' BaFin-2026-0042 ',
   submittedAt: '2026-12-10T11:30:00Z',
   now: NOW,
-  initialDeadline: null,
+  deadline: null,
   ...over,
 });
 const error = (r: ReturnType<typeof checkSubmission>) => (r.ok ? null : r.error);
@@ -49,6 +55,7 @@ describe('checkSubmission', () => {
         regulatorReference: 'BaFin-2026-0042',
         submittedAt: '2026-12-10T11:30:00.000Z',
         submittedBy: 'acc-submitter',
+        kind: 'initial',
       },
     });
     // a time zone offset is converted to UTC
@@ -84,7 +91,8 @@ describe('checkSubmission', () => {
   });
 });
 
-const sub = (versionId: string, submittedAt: string): Submission => ({
+const sub = (versionId: string, submittedAt: string, kind?: 'initial' | 'intermediate'): Submission => ({
+  ...(kind ? { kind } : {}),
   versionId,
   versionHash: 'a'.repeat(64),
   regulatorReference: `ref-${versionId}`,
@@ -93,8 +101,12 @@ const sub = (versionId: string, submittedAt: string): Submission => ({
   submissionHash: 'b'.repeat(64),
 });
 
+/** Only the two deadlines isSubmittedLate reads. */
+const deadlinesOf = (initial: string, intermediate = '2026-12-13T13:40:00Z') =>
+  ({ initialDeadline: new Date(initial), intermediateDeadline: new Date(intermediate) }) as DeadlineResult;
+
 describe('first submission and late flag', () => {
-  const deadline = new Date('2026-12-10T13:40:00Z');
+  const deadline = deadlinesOf('2026-12-10T13:40:00Z');
   const onTime = sub('v2', '2026-12-10T13:00:00.000Z');
   const late = sub('v2', '2026-12-10T14:00:00.000Z');
   const correction = sub('v4', '2026-12-11T09:00:00.000Z');
@@ -115,12 +127,26 @@ describe('first submission and late flag', () => {
     expect(isSubmittedLate(correction, [onTime, correction], deadline)).toBe(false);
     expect(isSubmittedLate(late, [late], null)).toBe(false);
   });
+
+  it('per kind: the first intermediate submission is measured against the intermediate deadline', () => {
+    const d = deadlinesOf('2026-12-10T13:40:00Z', '2026-12-13T13:00:00Z');
+    const initial = sub('v2', '2026-12-10T13:00:00.000Z');
+    const onTimeIntermediate = sub('v3', '2026-12-13T12:00:00.000Z', 'intermediate');
+    const lateIntermediate = sub('v3', '2026-12-13T14:00:00.000Z', 'intermediate');
+    expect(firstSubmission([onTimeIntermediate, initial], 'intermediate')).toBe(onTimeIntermediate);
+    // records without a kind are initial notifications
+    expect(firstSubmission([onTimeIntermediate, initial], 'initial')).toBe(initial);
+    expect(isSubmittedLate(onTimeIntermediate, [initial, onTimeIntermediate], d)).toBe(false);
+    expect(isSubmittedLate(lateIntermediate, [initial, lateIntermediate], d)).toBe(true);
+    // the intermediate report is not "the first submission" of the initial notification
+    expect(isSubmittedLate(initial, [initial, lateIntermediate], d)).toBe(false);
+  });
 });
 
 describe('late reason at submission', () => {
   // Approved 11:00 on time; initial deadline 11:15; submitted 11:30 (late).
   const deadline = new Date('2026-12-10T11:15:00Z');
-  const lateReq = (over: Partial<SubmissionRequest> = {}) => req({ initialDeadline: deadline, ...over });
+  const lateReq = (over: Partial<SubmissionRequest> = {}) => req({ deadline, ...over });
 
   it('needed only for a first, late submission of a version approved without a reason', () => {
     const at = new Date('2026-12-10T11:30:00Z');
@@ -129,6 +155,19 @@ describe('late reason at submission', () => {
     expect(submissionNeedsLateReason(approved({ lateSubmissionReason: 'Approved late because of the outage' }), [], at, deadline)).toBe(false);
     expect(submissionNeedsLateReason(approved(), [sub('v1', '2026-12-10T11:10:00.000Z')], at, deadline)).toBe(false);
     expect(submissionNeedsLateReason(approved(), [], at, null)).toBe(false);
+    // an initial submission does not count for the intermediate report
+    const intermediate = approved({ versionId: 'v3', kind: 'intermediate' });
+    expect(submissionNeedsLateReason(intermediate, [sub('v1', '2026-12-10T11:10:00.000Z')], at, deadline)).toBe(true);
+    expect(submissionNeedsLateReason(intermediate, [sub('v3', '2026-12-10T11:10:00.000Z', 'intermediate')], at, deadline)).toBe(false);
+  });
+
+  it('the late message names the report kind', () => {
+    const r = checkSubmission(lateReq({ version: approved({ kind: 'intermediate' }) }));
+    expect(error(r)).toMatch(/^The intermediate report is overdue/);
+    expect(checkSubmission(lateReq({ version: approved({ kind: 'intermediate' }), lateReason: 'x'.repeat(20) }))).toMatchObject({
+      ok: true,
+      value: { kind: 'intermediate' },
+    });
   });
 
   it('refuses a late submission without a reason of at least 20 characters', () => {
@@ -150,5 +189,52 @@ describe('late reason at submission', () => {
   it('on time: no reason, even if one is sent', () => {
     const r = checkSubmission(lateReq({ submittedAt: '2026-12-10T11:10:00Z', lateReason: 'ignored because it is on time' }));
     expect(r.ok && 'lateSubmissionReason' in r.value).toBe(false);
+  });
+});
+
+describe('stage and deadlines from submissions', () => {
+  const c = {
+    awarenessAt: '2026-12-10T09:15:00.000Z',
+    classifiedMajorAt: '2026-12-10T09:40:00.000Z',
+  };
+  const initial = sub('v1', '2026-12-10T12:00:00.000Z');
+  const intermediate = sub('v2', '2026-12-12T08:30:00.000Z', 'intermediate');
+  const update = sub('v3', '2026-12-13T10:00:00.000Z', 'intermediate');
+
+  it('nextReport and draftKind: initial, then intermediate, then final', () => {
+    expect(nextReport(undefined)).toBe('initial');
+    expect(draftKind(undefined)).toBe('initial');
+    expect(nextReport([initial])).toBe('intermediate');
+    expect(draftKind([initial])).toBe('intermediate');
+    expect(nextReport([initial, intermediate])).toBe('final');
+    expect(stageProgress('intermediate').map((s) => s.status)).toEqual(['visited', 'current', 'unvisited']);
+    expect(stageProgress('initial').map((s) => s.status)).toEqual(['current', 'unvisited', 'unvisited']);
+  });
+
+  it('projected deadlines until submissions are recorded', () => {
+    const d = caseDeadlines({ ...c, submissions: [] })!;
+    expect(d.initialDeadline.toISOString()).toBe('2026-12-10T13:40:00.000Z');
+    expect(d.intermediateBasis).toBe('projected');
+    expect(d.finalBasis).toBe('projected');
+    expect(caseDeadlines({ ...c, classifiedMajorAt: undefined })).toBeNull();
+  });
+
+  it('intermediate from the initial submission + 72h; final switches to the latest intermediate submission + 1 month', () => {
+    const afterInitial = caseDeadlines({ ...c, submissions: [initial] })!;
+    expect(afterInitial.intermediateDeadline.toISOString()).toBe('2026-12-13T12:00:00.000Z');
+    expect(afterInitial.intermediateBasis).toBe('submitted');
+    expect(afterInitial.finalDeadline.toISOString()).toBe('2027-01-13T12:00:00.000Z');
+    expect(afterInitial.finalBasis).toBe('projected');
+
+    const afterIntermediate = caseDeadlines({ ...c, submissions: [initial, intermediate] })!;
+    expect(afterIntermediate.intermediateDeadline.toISOString()).toBe('2026-12-13T12:00:00.000Z');
+    expect(afterIntermediate.finalDeadline.toISOString()).toBe('2027-01-12T08:30:00.000Z');
+    expect(afterIntermediate.finalBasis).toBe('submitted');
+
+    // an updated intermediate report moves the final deadline
+    expect(latestSubmission([initial, update, intermediate], 'intermediate')).toBe(update);
+    expect(caseDeadlines({ ...c, submissions: [initial, intermediate, update] })!.finalDeadline.toISOString()).toBe(
+      '2027-01-13T10:00:00.000Z',
+    );
   });
 });

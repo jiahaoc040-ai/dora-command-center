@@ -1,23 +1,30 @@
 ---
 name: dora-report-skill
-description: Drafts the DORA initial notification (Annex I fields 2.1-2.10) for a major ICT-related incident as JSON, with an evidence-backed status for every field, and saves it with save-report-draft.
+description: Drafts the DORA initial notification (Annex I fields 2.1-2.10) or intermediate report (Annex I fields 3.x, MVP subset) for a major ICT-related incident as JSON, with an evidence-backed status for every field, and saves it with save-report-draft.
 allowed-tools: get-case-context save-report-draft
 ---
 
-# DORA initial notification draft
+# DORA report draft (initial notification, intermediate report)
 
-Use this skill when the user asks to draft, redraft or fix the DORA initial notification for the
-incident in context.
+Use this skill when the user asks to draft, redraft or fix the DORA initial notification or
+intermediate report for the incident in context. Field numbers and names are those of Annex I of
+Commission Implementing Regulation (EU) 2025/302.
 
 ## Steps
 
 1. Call `get-case-context`. If `ok` is false, report `message` to the user and stop.
-2. Build one JSON object that matches `references/schema.json`. `references/example-report.json`
-   shows a complete, valid draft.
-3. Call `save-report-draft` with `reportJson` set to that JSON as a string.
-4. If the result is `SCHEMA_INVALID`, fix every entry in `errors` and call it again, at most 2 more times.
+2. Read `nextReport`: `initial` -> draft the initial notification; `intermediate` -> draft the
+   intermediate report; `final` -> tell the user the final report cannot be drafted here yet and stop.
+3. Build one JSON object for that kind:
+   - initial: matches `references/schema.json`; `references/example-report.json` is a valid draft.
+   - intermediate: matches `references/intermediate-schema.json`;
+     `references/example-intermediate-report.json` is a valid draft.
+4. Call `save-report-draft` with `reportJson` set to that JSON as a string and `kind` set to
+   `nextReport`.
+5. If the result is `SCHEMA_INVALID`, fix every entry in `errors` and call it again, at most 2 more times.
+   `INITIAL_NOT_SUBMITTED` means the initial notification has not been marked as submitted: tell the user.
 
-## Fields
+## Initial notification fields
 
 Every field is an object `{ "value", "evidenceIds", "status", "note"? }`.
 
@@ -37,6 +44,42 @@ Every field is an object `{ "value", "evidenceIds", "status", "note"? }`.
 The backend overwrites the four backend fields from the case record. You may omit them or copy
 them from `get-case-context`; do not compute dates yourself.
 
+## Intermediate report fields
+
+Only these Annex I fields are in the MVP; send no others. The other 3.x fields are shown in the
+panel as "Not assessed (outside MVP scope)".
+
+| Key | Annex I | value type (Annex II) | Who fills it |
+| --- | --- | --- | --- |
+| competentAuthorityReference | 3.1 | string | backend (initial submission record) |
+| occurredAt | 3.2 | ISO 8601 UTC string, e.g. `2026-12-10T09:12:00Z` | you |
+| recoveredAt | 3.3 | ISO 8601 UTC string | you |
+| clientsAffected | 3.4 | integer | you |
+| clientsAffectedPercent | 3.5 | number 0-100, at most 1 decimal | you |
+| transactionsAffected | 3.9 | integer | you |
+| transactionsAffectedPercent | 3.10 | number 0-100, at most 1 decimal | you |
+| transactionsValue | 3.11 | number >= 0 (amount in units) | you |
+| duration | 3.15 | `DD:HH:MM` | backend (3.3 - 3.2) |
+| serviceDowntime | 3.16 | `DD:HH:MM` | you |
+| memberStateImpactTypes | 3.18 | list of: `clients`, `financial counterparts`, `branch of the financial entity`, `financial entities within the group carrying out activities in the respective Member State`, `financial market infrastructure`, `third-party providers that may be common to other financial entities` | you |
+| memberStateImpactDescription | 3.19 | string | you |
+| dataLosses | 3.20 | list of: `availability`, `authenticity`, `integrity`, `confidentiality` | you |
+| criticalServicesAffected | 3.22 | string | you |
+| incidentTypes | 3.23 | list of: `Cybersecurity-related`, `Process failure`, `System failure`, `External event`, `Payment-related`, `Other (please specify)` | you |
+| otherAuthoritiesReported | 3.31 | list of: `Police/Law Enforcement`, `CSIRT`, `Data Protection Authority`, `National Cybersecurity Agency`, `None`, `Other (please specify)` | you |
+| temporaryActionsDescription | 3.34 | string | you |
+
+- 3.1 is the regulator reference from the initial submission (`initialSubmission` in
+  `get-case-context`); the backend sets it, verified, citing the submission record.
+- 3.15 is computed by the backend as 3.3 minus 3.2, only when both are `verified`; otherwise it is
+  unknown. Do not compute it yourself.
+- Times: write UTC with a `Z`. If the evidence gives only a clock time, take the date from the
+  evidence item's own timestamp (for example the comment title) and say so in `note` with status
+  `inferred`.
+- Numbers come only from the evidence. Never estimate counts, percentages or amounts that the
+  evidence does not state: use `unknown`. Percentages need the total the evidence gives; without it
+  they are unknown.
+
 ## Status rules (enforced by save-report-draft)
 
 - `verified`: the cited evidence states the value. `evidenceIds` has at least one id.
@@ -48,6 +91,7 @@ them from `get-case-context`; do not compute dates yourself.
 
 ## missingInformation
 
-A list of strings. For every unknown field, add one entry: the field name with its Annex I number,
-what is missing, and whom to ask. The backend adds a generic entry for any unknown field you leave
+A list of strings. For every unknown field, add one entry: the field name with its Annex I number
+(for example "Value of affected transactions (Annex I 3.11)"), what is missing, and whom to ask.
+One entry per field. The backend adds a generic entry for any unknown field you leave
 out, and removes duplicates.

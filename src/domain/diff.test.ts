@@ -38,12 +38,12 @@ describe('diffReports', () => {
     to.originatesFromThirdParty = { value: false, evidenceIds: ['E3', 'E7'], status: 'verified' };
     to.geographicalSpread = { value: ['DE', 'FR', 'NL', 'ES', 'IT'], evidenceIds: ['E2'], status: 'inferred', note: 'x' };
     to.discovery = { value: 'Monitoring alert', evidenceIds: ['E4'], status: 'verified' };
-    const d = diffReports(base(), to);
+    const d = diffReports(base(), to)!;
     expect(d.map((c) => c.annex)).toEqual(['2.6', '2.7', '2.8']);
     expect(d[0]).toEqual({
       key: 'geographicalSpread',
       annex: '2.6',
-      label: 'Member States affected',
+      label: 'Materiality thresholds for the classification criterion ‘Geographical spread’',
       value: { from: ['DE', 'FR'], to: ['DE', 'FR', 'NL', 'ES', 'IT'] },
       evidenceAdded: ['E2'],
       evidenceRemoved: ['E1'],
@@ -53,7 +53,7 @@ describe('diffReports', () => {
     expect(d[2]).toEqual({
       key: 'originatesFromThirdParty',
       annex: '2.8',
-      label: 'Originates from a third-party provider',
+      label: 'Indication whether the major ICT-related incident originates from a third-party provider or another financial entity',
       status: { from: 'inferred', to: 'verified' },
       evidenceAdded: ['E7'],
       evidenceRemoved: [],
@@ -73,7 +73,7 @@ describe('diffReports', () => {
   it('array order is a value change', () => {
     const to = base();
     to.geographicalSpread = { ...to.geographicalSpread, value: ['FR', 'DE'] };
-    expect(diffReports(base(), to).map((c) => c.key)).toEqual(['geographicalSpread']);
+    expect(diffReports(base(), to)!.map((c) => c.key)).toEqual(['geographicalSpread']);
   });
 
   it('sameValue ignores object key order', () => {
@@ -84,10 +84,23 @@ describe('diffReports', () => {
 });
 
 describe('defaultComparePair', () => {
+  const v = (versionId: string, kind: 'initial' | 'intermediate' = 'initial') => ({ versionId, kind });
   it('previous vs latest', () => {
-    expect(defaultComparePair(['v1', 'v2', 'v3'])).toEqual({ from: 'v2', to: 'v3' });
-    expect(defaultComparePair(['v1'])).toEqual({ from: 'v1', to: 'v1' });
+    expect(defaultComparePair([v('v1'), v('v2'), v('v3')])).toEqual({ from: 'v2', to: 'v3' });
+    expect(defaultComparePair([v('v1')])).toEqual({ from: 'v1', to: 'v1' });
     expect(defaultComparePair([])).toBeNull();
+  });
+
+  it('the previous version of the same kind', () => {
+    expect(defaultComparePair([v('v1'), v('v2'), v('v3', 'intermediate')])).toEqual({ from: 'v3', to: 'v3' });
+    expect(defaultComparePair([v('v1'), v('v2', 'intermediate'), v('v3'), v('v4', 'intermediate')])).toEqual({ from: 'v2', to: 'v4' });
+  });
+});
+
+describe('diffReports across kinds', () => {
+  it('is null for an initial notification and an intermediate report', () => {
+    const intermediate = { kind: 'intermediate', missingInformation: [] } as unknown as Parameters<typeof diffReports>[1];
+    expect(diffReports(base(), intermediate)).toBeNull();
   });
 });
 

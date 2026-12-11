@@ -1,0 +1,248 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  computeDuration,
+  formatDdHhMm,
+  generateIntermediateSkeleton,
+  INITIAL_NOT_SUBMITTED_MESSAGE,
+  intermediateJsonSchema,
+} from './intermediateReport';
+import { classifyAsMajor, openCase, type RegulatoryCase } from './regulatoryCase';
+import { statusCounts, validateReportDraft, type IntermediateReport } from './report';
+import { INTERMEDIATE_ANNEX, INTERMEDIATE_FIELDS } from './reportFields';
+import type { Submission } from './submission';
+
+const entity = { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' };
+
+function classifiedCase(): RegulatoryCase {
+  const open = openCase({
+    issueKey: 'NBOPS-1',
+    awarenessAt: '2026-12-10T09:12:00Z',
+    entity,
+    entityIncidentCode: 'NB-NBOPS-1',
+    now: new Date('2026-12-10T09:40:00Z'),
+  });
+  return classifyAsMajor(open, {
+    criteria: ['critical-services', 'clients-transactions'],
+    rationale: 'SEPA Instant Payments unavailable.',
+    decidedBy: 'account-123',
+    now: new Date('2026-12-10T10:00:00Z'),
+  });
+}
+
+const initialSubmission: Submission = {
+  versionId: 'v2',
+  versionHash: 'a'.repeat(64),
+  regulatorReference: 'BaFin-2026-0042',
+  submittedAt: '2026-12-10T12:00:00.000Z',
+  submittedBy: 'acc-submitter',
+  submissionHash: 'c'.repeat(64),
+  kind: 'initial',
+};
+
+const ctx = (submission: Submission | null = initialSubmission) => ({
+  regulatoryCase: classifiedCase(),
+  evidenceIds: new Set(['E1', 'E2', 'E3', 'E4']),
+  initialSubmission: submission,
+});
+
+const unknown = () => ({ value: null, evidenceIds: [], status: 'unknown' as const });
+
+/** A valid agent draft: demo-like values, the transaction value unknown. */
+function agentDraft(): Record<string, unknown> {
+  return {
+    kind: 'intermediate',
+    occurredAt: { value: '2026-12-10T09:12:00Z', evidenceIds: ['E1'], status: 'verified' },
+    recoveredAt: { value: '2026-12-10T10:50:00Z', evidenceIds: ['E2'], status: 'verified' },
+    clientsAffected: unknown(),
+    clientsAffectedPercent: unknown(),
+    transactionsAffected: { value: 48000, evidenceIds: ['E1'], status: 'verified', note: 'Approximately 48,000' },
+    transactionsAffectedPercent: unknown(),
+    transactionsValue: unknown(),
+    serviceDowntime: { value: '00:01:38', evidenceIds: ['E1', 'E2'], status: 'inferred', note: 'Start in E1, recovery in E2.' },
+    memberStateImpactTypes: { value: ['clients'], evidenceIds: ['E1'], status: 'inferred', note: 'E1: customers in five markets.' },
+    memberStateImpactDescription: {
+      value: 'Customers in Germany, France, the Netherlands, Spain and Italy could not send SEPA Instant Payments.',
+      evidenceIds: ['E1'],
+      status: 'verified',
+    },
+    dataLosses: unknown(),
+    criticalServicesAffected: { value: 'SEPA Instant Payments, a critical function', evidenceIds: ['E1'], status: 'verified' },
+    incidentTypes: { value: ['System failure'], evidenceIds: ['E3'], status: 'inferred', note: 'Connection pool exhausted after a config change.' },
+    otherAuthoritiesReported: unknown(),
+    temporaryActionsDescription: { value: 'Connection pool configuration rolled back to 200.', evidenceIds: ['E2'], status: 'verified' },
+    missingInformation: [],
+  };
+}
+
+const errorsOf = (r: ReturnType<typeof validateReportDraft>) => {
+  if (r.ok) throw new Error('expected SCHEMA_INVALID');
+  return r.errors;
+};
+const bodyOf = (r: ReturnType<typeof validateReportDraft>) => {
+  if (!r.ok) throw new Error(r.errors.join('\n'));
+  return r.body as IntermediateReport;
+};
+
+describe('Annex I field catalogue (Implementing Regulation (EU) 2025/302)', () => {
+  it('lists 3.1-3.35 in order; 17 are in the MVP', () => {
+    expect(INTERMEDIATE_ANNEX.map((e) => e.annex)).toEqual(Array.from({ length: 35 }, (_, i) => `3.${i + 1}`));
+    expect(INTERMEDIATE_FIELDS.map((f) => f.annex)).toEqual([
+      '3.1', '3.2', '3.3', '3.4', '3.5', '3.9', '3.10', '3.11', '3.15', '3.16', '3.18', '3.19', '3.20', '3.22', '3.23', '3.31', '3.34',
+    ]);
+    expect(INTERMEDIATE_ANNEX.find((e) => e.annex === '3.15')?.label).toBe('Duration of the major ICT-related incident');
+  });
+});
+
+describe('intermediate schema', () => {
+  it('accepts a valid draft and keeps the kind', () => {
+    const body = bodyOf(validateReportDraft(JSON.stringify(agentDraft()), ctx()));
+    expect(body.kind).toBe('intermediate');
+    expect(body.transactionsAffected.value).toBe(48000);
+  });
+
+  it('Annex II field types: ISO 8601 UTC, integers, percentages with 1 decimal, DD:HH:MM, official choices', () => {
+    const d = agentDraft();
+    d.occurredAt = { value: '10 Dec 09:12', evidenceIds: ['E1'], status: 'verified' };
+    d.recoveredAt = { value: '2026-12-10T10:50:00+01:00', evidenceIds: ['E2'], status: 'verified' };
+    d.transactionsAffected = { value: 48000.5, evidenceIds: ['E1'], status: 'verified' };
+    d.clientsAffectedPercent = { value: 2.45, evidenceIds: ['E1'], status: 'verified' };
+    d.transactionsAffectedPercent = { value: 101, evidenceIds: ['E1'], status: 'verified' };
+    d.transactionsValue = { value: -1, evidenceIds: ['E1'], status: 'verified' };
+    d.serviceDowntime = { value: '1h 38m', evidenceIds: ['E1'], status: 'verified' };
+    d.incidentTypes = { value: ['Outage'], evidenceIds: ['E3'], status: 'verified' };
+    const errors = errorsOf(validateReportDraft(d, ctx())).join('\n');
+    for (const key of [
+      'occurredAt.value',
+      'recoveredAt.value',
+      'transactionsAffected.value',
+      'clientsAffectedPercent.value',
+      'transactionsAffectedPercent.value',
+      'transactionsValue.value',
+      'serviceDowntime.value',
+      'incidentTypes.value.0',
+    ]) {
+      expect(errors).toContain(key);
+    }
+    expect(errors).toMatch(/at most 1 decimal place/);
+    expect(errors).toMatch(/DD:HH:MM/);
+  });
+
+  it('same status rules as the initial notification', () => {
+    const d = agentDraft();
+    d.transactionsValue = { value: 1_000_000, evidenceIds: [], status: 'verified' };
+    d.dataLosses = { value: null, evidenceIds: ['E9'], status: 'unknown' };
+    d.incidentTypes = { value: ['System failure'], evidenceIds: ['E3'], status: 'inferred' };
+    const errors = errorsOf(validateReportDraft(d, ctx()));
+    expect(errors).toContain('transactionsValue: status "verified" must cite at least one evidence id');
+    expect(errors).toContain('dataLosses.evidenceIds: "E9" is not in the evidence registry (valid: E1, E2, E3, E4)');
+    expect(errors).toContain('dataLosses: status "unknown" requires an empty evidenceIds list');
+    expect(errors).toContain('incidentTypes: status "inferred" requires a note explaining the inference');
+  });
+
+  it('recovery before occurrence is refused', () => {
+    const d = agentDraft();
+    d.recoveredAt = { value: '2026-12-10T09:00:00Z', evidenceIds: ['E2'], status: 'verified' };
+    expect(errorsOf(validateReportDraft(d, ctx()))).toContain('recoveredAt: 3.3 (recovery) is before 3.2 (occurrence)');
+  });
+
+  it('every unknown field is listed in missingInformation with its Annex I number', () => {
+    const body = bodyOf(validateReportDraft(agentDraft(), ctx()));
+    expect(statusCounts(body)).toEqual({ verified: 8, inferred: 3, unknown: 6 });
+    expect(body.missingInformation).toContain('Value of affected transactions (Annex I 3.11): not supported by collected evidence');
+    expect(body.missingInformation).toHaveLength(6);
+  });
+});
+
+describe('backend fields override the model output', () => {
+  it('3.1 from the initial submission record, verified, whatever the agent sent', () => {
+    const d = agentDraft();
+    d.competentAuthorityReference = { value: 'MADE-UP-1', evidenceIds: ['E1'], status: 'verified' };
+    const body = bodyOf(validateReportDraft(d, ctx()));
+    expect(body.competentAuthorityReference).toEqual({
+      value: 'BaFin-2026-0042',
+      evidenceIds: ['submission:v2'],
+      status: 'verified',
+      note: 'From the submission record of initial notification v2 (submission hash cccccccccccc…)',
+    });
+  });
+
+  it('3.15 = 3.3 - 3.2 when both are verified, replacing the agent value', () => {
+    const d = agentDraft();
+    d.duration = { value: '99:23:59', evidenceIds: ['E4'], status: 'verified' };
+    const body = bodyOf(validateReportDraft(d, ctx()));
+    expect(body.duration).toMatchObject({ value: '00:01:38', evidenceIds: ['E1', 'E2'], status: 'verified' });
+  });
+
+  it('3.15 is unknown unless both times are verified', () => {
+    const d = agentDraft();
+    d.recoveredAt = { value: '2026-12-10T10:50:00Z', evidenceIds: ['E2'], status: 'inferred', note: 'Date from the comment.' };
+    d.duration = { value: '00:01:38', evidenceIds: ['E2'], status: 'verified' };
+    const body = bodyOf(validateReportDraft(d, ctx()));
+    expect(body.duration).toEqual({
+      value: null,
+      evidenceIds: [],
+      status: 'unknown',
+      note: 'Computed by the backend only when 3.2 and 3.3 are both verified',
+    });
+    expect(body.missingInformation.some((m) => m.includes('Annex I 3.15'))).toBe(true);
+  });
+
+  it('computeDuration and DD:HH:MM', () => {
+    const v = (value: string, id: string) => ({ value, evidenceIds: [id], status: 'verified' as const });
+    expect(computeDuration(v('2026-12-10T09:12:00Z', 'E1'), v('2026-12-12T11:00:00Z', 'E2')).value).toBe('02:01:48');
+    expect(computeDuration(v('2026-12-10T09:12:00Z', 'E1'), v('2026-12-10T09:00:00Z', 'E2')).status).toBe('unknown');
+    expect(formatDdHhMm(0)).toBe('00:00:00');
+    expect(formatDdHhMm(100 * 86_400_000 + 59_999)).toBe('100:00:00');
+  });
+});
+
+describe('kind routing and preconditions', () => {
+  it('needs the initial notification to be submitted first', () => {
+    expect(errorsOf(validateReportDraft(agentDraft(), ctx(null)))).toEqual([INITIAL_NOT_SUBMITTED_MESSAGE]);
+  });
+
+  it('the kind input and the report kind must agree; the input kind decides when the report has none', () => {
+    expect(errorsOf(validateReportDraft(agentDraft(), ctx(), 'initial'))[0]).toMatch(/does not match/);
+    expect(errorsOf(validateReportDraft(agentDraft(), ctx(), 'final'))[0]).toMatch(/must be "initial" or "intermediate"/);
+    const { kind: _k, ...withoutKind } = agentDraft();
+    expect(bodyOf(validateReportDraft(withoutKind, ctx(), 'intermediate')).kind).toBe('intermediate');
+  });
+});
+
+describe('generateIntermediateSkeleton', () => {
+  it('3.1 from the submission, everything else unknown, valid by the same rules', () => {
+    const skeleton = generateIntermediateSkeleton(initialSubmission);
+    expect(skeleton.competentAuthorityReference.value).toBe('BaFin-2026-0042');
+    expect(statusCounts(skeleton)).toEqual({ verified: 1, inferred: 0, unknown: 16 });
+    expect(skeleton.missingInformation).toHaveLength(16);
+    const r = validateReportDraft(skeleton, ctx());
+    expect(bodyOf(r)).toEqual(skeleton);
+  });
+});
+
+describe('dora-report-skill references (intermediate)', () => {
+  const dir = join(__dirname, '..', '..', 'skills', 'dora-report-skill', 'references');
+
+  it('intermediate-schema.json matches the zod schema', () => {
+    expect(JSON.parse(readFileSync(join(dir, 'intermediate-schema.json'), 'utf8'))).toEqual(intermediateJsonSchema());
+  });
+
+  it('example-intermediate-report.json validates against a registry with E1-E4', () => {
+    const example = readFileSync(join(dir, 'example-intermediate-report.json'), 'utf8');
+    const body = bodyOf(validateReportDraft(example, ctx()));
+    expect(statusCounts(body)).toEqual({ verified: 7, inferred: 2, unknown: 8 });
+    expect(body.duration.value).toBe('00:01:45');
+  });
+});
+
+describe('README mapping table', () => {
+  it('lists every Annex I 3.x field with its official name, type and MVP status', () => {
+    const readme = readFileSync(join(__dirname, '..', '..', 'README.md'), 'utf8');
+    for (const e of INTERMEDIATE_ANNEX) {
+      const impl = e.key ? `\`${e.key}\`` : 'Not assessed (outside MVP scope)';
+      expect(readme).toContain(`| ${e.annex} | ${e.label} | ${e.type} | ${impl}`);
+    }
+  });
+});

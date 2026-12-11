@@ -131,7 +131,7 @@ describe('validateReportDraft: rule 3 (status consistency)', () => {
 
   it('false is a value, not a missing one', () => {
     const r = validateReportDraft(agentDraft(), ctx());
-    expect(r.ok && r.body.originatesFromThirdParty.value).toBe(false);
+    expect(r.ok && (r.body as InitialNotification).originatesFromThirdParty.value).toBe(false);
   });
 });
 
@@ -146,16 +146,17 @@ describe('validateReportDraft: rule 4 (backend overwrite)', () => {
     };
     const r = validateReportDraft(d, ctx());
     if (!r.ok) throw new Error(r.errors.join('\n'));
-    expect(r.body.incidentReferenceCode).toMatchObject({ value: 'NB-NBOPS-1', status: 'verified', evidenceIds: [] });
-    expect(r.body.detectedAt.value).toBe('2026-12-10T09:12:00.000Z');
-    expect(r.body.classifiedMajorAt.value).toBe('2026-12-10T10:00:00.000Z');
-    expect(r.body.classificationCriteria.value).toEqual(['clients-transactions', 'critical-services']);
+    const body = r.body as InitialNotification;
+    expect(body.incidentReferenceCode).toMatchObject({ value: 'NB-NBOPS-1', status: 'verified', evidenceIds: [] });
+    expect(body.detectedAt.value).toBe('2026-12-10T09:12:00.000Z');
+    expect(body.classifiedMajorAt.value).toBe('2026-12-10T10:00:00.000Z');
+    expect(body.classificationCriteria.value).toEqual(['clients-transactions', 'critical-services']);
   });
 
   it('fills backend fields the agent left out', () => {
     const r = validateReportDraft(agentDraft(), ctx());
     if (!r.ok) throw new Error(r.errors.join('\n'));
-    for (const k of BACKEND_FIELDS) expect(r.body[k].status).toBe('verified');
+    for (const k of BACKEND_FIELDS) expect((r.body as InitialNotification)[k].status).toBe('verified');
   });
 
   it('does not check evidence ids on backend fields (they are replaced)', () => {
@@ -168,16 +169,17 @@ describe('rule 5: missingInformation', () => {
   it('adds unknown fields not already mentioned, keeps agent entries, dedupes', () => {
     const d = agentDraft();
     d.missingInformation = [
-      'Member States affected: ask the payments service owner.',
-      '  member states affected: ask the payments service owner. ',
+      'Member States affected (Annex I 2.6): ask the payments service owner.',
+      '  member states affected (annex i 2.6): ask the payments service owner. ',
       'bcpActivated: ask the BCM.',
     ];
     const r = validateReportDraft(d, ctx());
     if (!r.ok) throw new Error(r.errors.join('\n'));
+    // An entry citing "Annex I 2.1" would not count for 2.10.
     expect(r.body.missingInformation).toEqual([
-      'Member States affected: ask the payments service owner.',
+      'Member States affected (Annex I 2.6): ask the payments service owner.',
       'bcpActivated: ask the BCM.',
-      'Other information (Annex I 2.10): not supported by collected evidence',
+      'Other relevant information (Annex I 2.10): not supported by collected evidence',
     ]);
   });
 

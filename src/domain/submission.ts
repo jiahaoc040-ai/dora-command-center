@@ -1,11 +1,13 @@
 /**
- * Submission of an approved initial notification to the regulator (pure, no
- * node:crypto: the panel uses the same rules). The hash is computed in
- * certificate.ts.
+ * Submission of an approved report (initial notification or intermediate
+ * report) to the regulator (pure, no node:crypto: the panel uses the same
+ * rules). The hash is computed in certificate.ts.
  */
 import { checkLateReason } from './approval';
+import { computeDeadlines, type DeadlineResult } from './deadlines';
 import { parseJiraDateTime } from './jiraDate';
-import type { ReportVersion } from './reportFields';
+import { REPORT_KIND_LABEL, type ReportKind, type ReportVersion } from './reportFields';
+import type { RegulatoryCase } from './regulatoryCase';
 
 /** What is hashed: SHA-256(canonicalJSON(SubmissionContent)). */
 export interface SubmissionContent {
@@ -24,6 +26,11 @@ export interface SubmissionContent {
    * only when present.
    */
   lateSubmissionReason?: string;
+  /**
+   * Kind of the submitted report. Absent on records from before intermediate
+   * reports, which are initial notifications; part of the hash only when present.
+   */
+  kind?: ReportKind;
 }
 
 export interface Submission extends SubmissionContent {
@@ -46,26 +53,26 @@ export interface SubmissionRequest {
   regulatorReference: unknown;
   submittedAt: unknown;
   now: Date;
-  /** Initial deadline of the case (null when its timestamps cannot be parsed). */
-  initialDeadline: Date | null;
+  /** Deadline of the version's report kind (null when the case timestamps cannot be parsed). */
+  deadline: Date | null;
   lateReason?: unknown;
 }
 
 /**
- * A reason must be given at submission when this is the first submission, it
- * is after the initial deadline, and the approved version has no reason from
- * approval (an approval reason is reused, not asked for again).
+ * A reason must be given at submission when this is the first submission of
+ * the report kind, it is after that kind's deadline, and the approved version
+ * has no reason from approval (an approval reason is reused, not asked for again).
  */
 export function submissionNeedsLateReason(
-  version: Pick<ReportVersion, 'lateSubmissionReason'>,
+  version: Pick<ReportVersion, 'lateSubmissionReason' | 'kind'>,
   existing: Submission[] | undefined,
   submittedAt: Date,
-  initialDeadline: Date | null,
+  deadline: Date | null,
 ): boolean {
   return (
-    (existing ?? []).length === 0 &&
-    !!initialDeadline &&
-    submittedAt.getTime() > initialDeadline.getTime() &&
+    submissionsOfKind(existing, version.kind).length === 0 &&
+    !!deadline &&
+    submittedAt.getTime() > deadline.getTime() &&
     !version.lateSubmissionReason
   );
 }
@@ -99,8 +106,8 @@ export function checkSubmission(r: SubmissionRequest): Check<SubmissionContent> 
   if (at.getTime() > r.now.getTime() + SUBMISSION_SKEW_MS) {
     return { ok: false, error: 'The submission time cannot be in the future.' };
   }
-  const needsReason = submissionNeedsLateReason(v, r.existing, at, r.initialDeadline);
-  const reason = checkLateReason(needsReason, r.lateReason);
+  const needsReason = submissionNeedsLateReason(v, r.existing, at, r.deadline);
+  const reason = checkLateReason(needsReason, r.lateReason, REPORT_KIND_LABEL[v.kind]);
   if (!reason.ok) return reason;
   return {
     ok: true,
@@ -111,14 +118,29 @@ export function checkSubmission(r: SubmissionRequest): Check<SubmissionContent> 
       submittedAt: at.toISOString(),
       submittedBy: r.submitterId,
       ...(needsReason ? { lateSubmissionReason: (r.lateReason as string).trim() } : {}),
+      kind: v.kind,
     },
   };
 }
 
-/** The earliest submission (the initial notification's actual submission), or null. */
-export function firstSubmission(submissions: Submission[] | undefined): Submission | null {
-  return (submissions ?? []).reduce<Submission | null>(
-    (first, s) => (!first || new Date(s.submittedAt).getTime() < new Date(first.submittedAt).getTime() ? s : first),
+/** Kind of a submitted report; records without a kind are initial notifications. */
+export const submissionKind = (s: Pick<SubmissionContent, 'kind'>): ReportKind => s.kind ?? 'initial';
+
+export const submissionsOfKind = (submissions: Submission[] | undefined, kind: ReportKind): Submission[] =>
+  (submissions ?? []).filter((s) => submissionKind(s) === kind);
+
+const time = (s: Submission) => new Date(s.submittedAt).getTime();
+
+/** The earliest submission (of `kind`, when given), or null. The first initial one is the initial notification's actual submission. */
+export function firstSubmission(submissions: Submission[] | undefined, kind?: ReportKind): Submission | null {
+  const list = kind ? submissionsOfKind(submissions, kind) : (submissions ?? []);
+  return list.reduce<Submission | null>((first, s) => (!first || time(s) < time(first) ? s : first), null);
+}
+
+/** The latest submission of `kind`, or null. */
+export function latestSubmission(submissions: Submission[] | undefined, kind: ReportKind): Submission | null {
+  return submissionsOfKind(submissions, kind).reduce<Submission | null>(
+    (latest, s) => (!latest || time(s) >= time(latest) ? s : latest),
     null,
   );
 }
@@ -126,11 +148,65 @@ export function firstSubmission(submissions: Submission[] | undefined): Submissi
 export const submissionFor = (submissions: Submission[] | undefined, versionId: string): Submission | null =>
   (submissions ?? []).find((s) => s.versionId === versionId) ?? null;
 
+/** Deadline of a report kind. */
+export const deadlineFor = (kind: ReportKind, d: DeadlineResult): Date =>
+  kind === 'intermediate' ? d.intermediateDeadline : d.initialDeadline;
+
 /**
- * Submitted late: the first submission happened after the initial deadline.
- * A later submission (a corrected version) is not a late initial notification.
+ * The case's deadlines: intermediate from the first initial submission + 72h,
+ * final from the latest intermediate submission + 1 month, once recorded.
+ * Null when the case timestamps cannot be parsed.
  */
-export function isSubmittedLate(s: Submission, all: Submission[] | undefined, initialDeadline: Date | null): boolean {
-  if (!initialDeadline) return false;
-  return firstSubmission(all)?.versionId === s.versionId && new Date(s.submittedAt).getTime() > initialDeadline.getTime();
+export function caseDeadlines(
+  c: Pick<RegulatoryCase, 'awarenessAt' | 'classifiedMajorAt' | 'submissions'>,
+): DeadlineResult | null {
+  const awarenessAt = parseJiraDateTime(c.awarenessAt);
+  const classifiedMajorAt = parseJiraDateTime(c.classifiedMajorAt);
+  if (!awarenessAt || !classifiedMajorAt) return null;
+  const initial = firstSubmission(c.submissions, 'initial');
+  const intermediate = latestSubmission(c.submissions, 'intermediate');
+  return computeDeadlines({
+    awarenessAt,
+    classifiedMajorAt,
+    ...(initial ? { initialSubmittedAt: new Date(initial.submittedAt) } : {}),
+    ...(intermediate ? { latestIntermediateSubmittedAt: new Date(intermediate.submittedAt) } : {}),
+  });
+}
+
+export type ReportStage = 'initial' | 'intermediate' | 'final';
+
+/** The next report due: initial until one is submitted, then intermediate, then final. */
+export function nextReport(submissions: Submission[] | undefined): ReportStage {
+  if (submissionsOfKind(submissions, 'initial').length === 0) return 'initial';
+  if (submissionsOfKind(submissions, 'intermediate').length === 0) return 'intermediate';
+  return 'final';
+}
+
+/** The kind a new draft gets: intermediate once the initial notification is submitted (final is not implemented). */
+export const draftKind = (submissions: Submission[] | undefined): ReportKind =>
+  submissionsOfKind(submissions, 'initial').length > 0 ? 'intermediate' : 'initial';
+
+/**
+ * Submitted late: the first submission of its kind happened after that
+ * kind's deadline. A later submission (a corrected version) is not late.
+ */
+export function isSubmittedLate(s: Submission, all: Submission[] | undefined, deadlines: DeadlineResult | null): boolean {
+  if (!deadlines) return false;
+  const kind = submissionKind(s);
+  return (
+    firstSubmission(all, kind)?.versionId === s.versionId &&
+    new Date(s.submittedAt).getTime() > deadlineFor(kind, deadlines).getTime()
+  );
+}
+
+export const REPORT_STAGES: ReadonlyArray<{ id: ReportStage; label: string }> = [
+  { id: 'initial', label: 'Initial' },
+  { id: 'intermediate', label: 'Intermediate' },
+  { id: 'final', label: 'Final' },
+];
+
+/** Stages before `next` are visited (submitted), `next` is current, the rest unvisited. */
+export function stageProgress(next: ReportStage): Array<{ id: ReportStage; label: string; status: 'visited' | 'current' | 'unvisited' }> {
+  const at = REPORT_STAGES.findIndex((s) => s.id === next);
+  return REPORT_STAGES.map((s, i) => ({ ...s, status: i < at ? 'visited' : i === at ? 'current' : 'unvisited' }));
 }

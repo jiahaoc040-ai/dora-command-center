@@ -5,8 +5,8 @@
  * on-time approvals hash exactly as before. Server-side only (node:crypto).
  */
 import { createHash } from 'node:crypto';
-import type { InitialNotification, ReportVersion } from './reportFields';
-import type { Submission, SubmissionContent } from './submission';
+import type { ReportBody, ReportVersion } from './reportFields';
+import { submissionKind, type Submission, type SubmissionContent } from './submission';
 
 /**
  * JSON with object keys sorted recursively (UTF-16 code unit order) and no
@@ -34,7 +34,7 @@ export function canonicalJson(value: unknown): string {
 export const sha256Hex = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
 
 export interface CertificateInput {
-  body: InitialNotification;
+  body: ReportBody;
   approvedBy: string;
   approvedAt: string;
   prevHash: string | null;
@@ -80,8 +80,9 @@ export function approveVersion(
 
 /**
  * submissionHash = SHA-256(canonicalJSON({ versionId, versionHash,
- * regulatorReference, submittedAt, submittedBy, lateSubmissionReason? })); the
- * reason key is left out when absent, so on-time submissions hash as before.
+ * regulatorReference, submittedAt, submittedBy, lateSubmissionReason?, kind? }));
+ * the optional keys are left out when absent, so records from before they
+ * existed hash as before.
  */
 export const submissionHash = (c: SubmissionContent): string =>
   sha256Hex(
@@ -92,6 +93,7 @@ export const submissionHash = (c: SubmissionContent): string =>
       submittedAt: c.submittedAt,
       submittedBy: c.submittedBy,
       ...(c.lateSubmissionReason !== undefined ? { lateSubmissionReason: c.lateSubmissionReason } : {}),
+      ...(c.kind !== undefined ? { kind: c.kind } : {}),
     }),
   );
 
@@ -101,14 +103,15 @@ export interface SubmissionVerifyOutcome {
   verified: boolean;
   storedHash: string;
   computedHash: string;
-  /** Whether the submission still names the version's stored hash. */
+  /** Whether the submission still names the version's stored hash and report kind. */
   versionHashMatches: boolean;
 }
 
 /** Recomputes a stored submission's hash and checks it still points at the version's hash. */
 export function verifySubmission(s: Submission, v: ReportVersion): SubmissionVerifyOutcome {
   const computedHash = submissionHash(s);
-  const versionHashMatches = s.versionId === v.versionId && s.versionHash === (v.hash ?? null);
+  const versionHashMatches =
+    s.versionId === v.versionId && s.versionHash === (v.hash ?? null) && submissionKind(s) === v.kind;
   return { verified: computedHash === s.submissionHash && versionHashMatches, storedHash: s.submissionHash, computedHash, versionHashMatches };
 }
 
