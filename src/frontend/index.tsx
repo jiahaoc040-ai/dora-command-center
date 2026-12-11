@@ -711,37 +711,40 @@ const evidenceStatusLabel = (e: Evidence): string | null => {
 const STATUS_APPEARANCE = (status: string): 'success' | 'inprogress' | 'default' =>
   /done|closed|resolved|complete/i.test(status) ? 'success' : /progress|review|waiting/i.test(status) ? 'inprogress' : 'default';
 
-const evidenceTypeBox = xcss({ minWidth: 'size.1000' });
-const evidenceHashBox = xcss({ minWidth: 'size.600' });
-
 /**
- * One evidence item: type and short hash keep a fixed width and do not wrap.
- * The E-id / title row toggles the excerpt; the source URL is a separate link.
+ * One evidence item on two wrapping lines so nothing is clipped by the panel edge.
+ * The E-id toggles the excerpt; the source URL is a separate link.
  */
 const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
   const [open, setOpen] = useState(false);
   const heading = evidenceHeading(e);
-  const shown = shorten(heading, e.source === 'jira-comment' ? 60 : TITLE_DISPLAY_CHARS);
+  const shown = e.source === 'jira-comment' ? heading : shorten(heading);
   const canToggle = Boolean(e.excerpt);
   const statusLabel = evidenceStatusLabel(e);
-  const toggle = (
-    <Button
-      appearance="subtle"
-      spacing="compact"
-      onClick={() => {
-        if (canToggle) setOpen((v) => !v);
-      }}
-    >
-      {e.id} {shown}
-    </Button>
-  );
+  const postedAt = e.source === 'jira-comment' ? commentPostedIso(e.title) : null;
+  const when = postedAt ?? e.capturedAt;
   return (
     <Stack space="space.050">
-      <Inline space="space.100" alignBlock="center" shouldWrap={false}>
-        {shown !== heading ? <Tooltip content={heading}>{toggle}</Tooltip> : toggle}
-        <Box xcss={evidenceTypeBox}>
-          <Lozenge appearance={SOURCE_LABEL[e.source].appearance}>{SOURCE_LABEL[e.source].text}</Lozenge>
-        </Box>
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <Button
+          appearance="subtle"
+          spacing="compact"
+          onClick={() => {
+            if (canToggle) setOpen((v) => !v);
+          }}
+        >
+          {e.id}
+        </Button>
+        <Lozenge appearance={SOURCE_LABEL[e.source].appearance} maxWidth={400}>
+          {SOURCE_LABEL[e.source].text}
+        </Lozenge>
+        {shown !== heading ? (
+          <Tooltip content={heading}>
+            <Text>{shown}</Text>
+          </Tooltip>
+        ) : (
+          <Text>{shown}</Text>
+        )}
         {e.url ? (
           <Tooltip content="Open source">
             <Link href={e.url} openNewTab>
@@ -749,10 +752,13 @@ const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
             </Link>
           </Tooltip>
         ) : null}
-        {statusLabel ? <Lozenge appearance={STATUS_APPEARANCE(statusLabel)}>{statusLabel}</Lozenge> : null}
-        <Box xcss={evidenceHashBox}>
-          <Code>{e.contentHash.slice(0, 8)}</Code>
-        </Box>
+      </Inline>
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        {statusLabel ? (
+          <Text color="color.text.subtle">{statusLabel}</Text>
+        ) : null}
+        <Text color="color.text.subtle">{e.contentHash.slice(0, 8)}</Text>
+        {when ? <Text color="color.text.subtle">{when}</Text> : null}
       </Inline>
       {open && e.excerpt ? <Text>{e.excerpt}</Text> : null}
     </Stack>
