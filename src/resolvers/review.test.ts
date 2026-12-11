@@ -317,6 +317,8 @@ describe('submission to the regulator', () => {
   it('refuses a second submission, a draft, a missing reference and a time before approval', async () => {
     const v1 = await approveV1();
     expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: '', submittedAt: new Date().toISOString() })).error).toMatch(/reference is required/);
+    expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: '   ', submittedAt: new Date().toISOString() })).error).toMatch(/reference is required/);
+    expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', submittedAt: new Date().toISOString() })).error).toMatch(/reference is required/);
     const before = new Date(new Date(v1.approvedAt!).getTime() - 60_000).toISOString();
     expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: before })).error).toMatch(/before the approval/);
     expect((await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() })).ok).toBe(true);

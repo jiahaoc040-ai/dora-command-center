@@ -31,6 +31,7 @@ export interface Submission extends SubmissionContent {
 }
 
 export const REGULATOR_REFERENCE_MAX = 200;
+export const REGULATOR_REFERENCE_REQUIRED_MESSAGE = 'The regulator reference is required.';
 /** submittedAt may be at most this far in the future (clock skew). */
 export const SUBMISSION_SKEW_MS = 5 * 60_000;
 
@@ -85,7 +86,7 @@ export function checkSubmission(r: SubmissionRequest): Check<SubmissionContent> 
     return { ok: false, error: `Version ${v.versionId} is already recorded as submitted.` };
   }
   const reference = typeof r.regulatorReference === 'string' ? r.regulatorReference.trim() : '';
-  if (reference === '') return { ok: false, error: 'The regulator reference is required.' };
+  if (reference === '') return { ok: false, error: REGULATOR_REFERENCE_REQUIRED_MESSAGE };
   if (reference.length > REGULATOR_REFERENCE_MAX) {
     return { ok: false, error: `The regulator reference must be at most ${REGULATOR_REFERENCE_MAX} characters.` };
   }

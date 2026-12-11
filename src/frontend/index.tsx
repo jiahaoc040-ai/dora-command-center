@@ -4,6 +4,7 @@ import ForgeReconciler, {
   Checkbox,
   Code,
   DatePicker,
+  ErrorMessage,
   Heading,
   Inline,
   Label,
@@ -28,6 +29,7 @@ import {
   firstSubmission,
   isSubmittedLate,
   REGULATOR_REFERENCE_MAX,
+  REGULATOR_REFERENCE_REQUIRED_MESSAGE,
   submissionFor,
   submissionNeedsLateReason,
   type Submission,
@@ -759,6 +761,8 @@ const SubmitForm = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [reference, setReference] = useState('');
+  const [referenceTouched, setReferenceTouched] = useState(false);
+  const referenceMissing = reference.trim() === '';
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [time, setTime] = useState(() => new Date().toISOString().slice(11, 16));
   const submittedAt = utcFromDateAndTime(date, time);
@@ -809,8 +813,12 @@ const SubmitForm = ({
         name="regulatorReference"
         value={reference}
         maxLength={REGULATOR_REFERENCE_MAX}
+        isRequired
+        isInvalid={referenceTouched && referenceMissing}
         onChange={(e) => setReference(String(e.target.value ?? ''))}
+        onBlur={() => setReferenceTouched(true)}
       />
+      {referenceTouched && referenceMissing ? <ErrorMessage>{REGULATOR_REFERENCE_REQUIRED_MESSAGE}</ErrorMessage> : null}
       <Label labelFor="submitted-date">Submitted at (UTC)</Label>
       <Inline space="space.100" alignBlock="center">
         <DatePicker id="submitted-date" value={date} dateFormat="YYYY-MM-DD" onChange={(v) => setDate(String(v ?? ''))} />
@@ -842,7 +850,7 @@ const SubmitForm = ({
       <Inline space="space.100" alignBlock="center">
         <Button
           appearance="primary"
-          isDisabled={busy || reference.trim() === '' || submittedAt === null || !lateReasonOk}
+          isDisabled={busy || referenceMissing || submittedAt === null || !lateReasonOk}
           onClick={submit}
         >
           Record submission
