@@ -35,11 +35,20 @@ export interface Evidence {
   excerpt: string;
   /** ISO 8601 UTC. */
   capturedAt: string;
-  /** SHA-256 hex of `${title}\n${excerpt}`. */
+  /** SHA-256 hex of `${title}\n${excerpt}` only (status and statusCategory are not part of it). */
   contentHash: string;
-  /** Workflow status, for linked issues. Not part of the hash. */
+  /** Workflow status name in the site's language, for the incident and linked issues. Not part of the hash. */
   status?: string;
+  /**
+   * Jira status category of `status` (language-independent; the panel shows To Do / In Progress /
+   * Done). Not part of the hash. Absent on items captured before it was read.
+   */
+  statusCategory?: { key: StatusCategoryKey };
 }
+
+/** Jira status category keys (GET /rest/api/3/statuscategory); "undefined" (no category) is not stored. */
+export const STATUS_CATEGORY_KEYS = ['new', 'indeterminate', 'done'] as const;
+export type StatusCategoryKey = (typeof STATUS_CATEGORY_KEYS)[number];
 
 /** A source (or one item of a source) that could not be collected. */
 export interface EvidenceWarning {
@@ -114,7 +123,7 @@ export interface JiraIssueResponse {
   fields: {
     summary?: string;
     description?: unknown; // ADF
-    status?: { name?: string } | null;
+    status?: JiraStatus | null;
     issuelinks?: JiraIssueLink[];
   };
 }
@@ -122,7 +131,25 @@ export interface JiraIssueResponse {
 export interface JiraLinkedIssueRef {
   key: string;
   self?: string;
-  fields?: { summary?: string; status?: { name?: string } | null };
+  fields?: { summary?: string; status?: JiraStatus | null };
+}
+
+/** fields.status of a Jira issue: the name is in the site's language, statusCategory.key is not. */
+export interface JiraStatus {
+  name?: string;
+  statusCategory?: { key?: string } | null;
+}
+
+const isStatusCategoryKey = (k: unknown): k is StatusCategoryKey =>
+  typeof k === 'string' && (STATUS_CATEGORY_KEYS as ReadonlyArray<string>).includes(k);
+
+/** The status name and category of an issue, each only when present. */
+function statusOf(status: JiraStatus | null | undefined): Pick<Evidence, 'status' | 'statusCategory'> {
+  const key = status?.statusCategory?.key;
+  return {
+    ...(status?.name ? { status: status.name } : {}),
+    ...(isStatusCategoryKey(key) ? { statusCategory: { key } } : {}),
+  };
 }
 
 export interface JiraIssueLink {
@@ -302,6 +329,7 @@ export function buildEvidence(
       url: issuePath(issue.key),
       title: issue.fields.summary ?? issue.key,
       excerpt: truncateChars(adfToText(issue.fields.description)),
+      ...statusOf(issue.fields.status),
     });
   } else {
     warnings.push({ source: 'jira-issue', message: raw.issue.error });
@@ -344,7 +372,7 @@ export function buildEvidence(
       url: issuePath(li.key),
       title: `${li.key}: ${li.fields.summary ?? ''}`.trim(),
       excerpt: truncateChars(adfToText(li.fields.description)),
-      ...(li.fields.status?.name ? { status: li.fields.status.name } : {}),
+      ...statusOf(li.fields.status),
     });
   }
   if (raw.linkedIssuesTotal !== undefined && raw.linkedIssuesTotal > raw.linkedIssues.length) {
@@ -493,6 +521,8 @@ export function isEvidenceRecord(v: unknown): v is EvidenceRecord {
     typeof r.collectedAt === 'string' &&
     typeof r.collectedBy === 'string' &&
     Array.isArray(r.items) &&
+    // statusCategory is optional: snapshots from before it was read have none.
+    r.items.every((e: Partial<Evidence> | null) => e?.statusCategory === undefined || isStatusCategoryKey(e.statusCategory?.key)) &&
     (r.warnings === undefined || Array.isArray(r.warnings))
   );
 }

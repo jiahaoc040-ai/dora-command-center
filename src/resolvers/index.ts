@@ -209,7 +209,7 @@ const jsonHeaders = { headers: { Accept: 'application/json' } };
 
 function fetchEvidenceIssue(issueKey: string): Promise<Section<JiraIssueResponse>> {
   return fetchJson('Jira GET issue', () =>
-    api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=summary,description,issuelinks`, jsonHeaders),
+    api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,issuelinks`, jsonHeaders),
   );
 }
 

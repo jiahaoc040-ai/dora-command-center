@@ -157,6 +157,24 @@ describe('collectEvidence resolver', () => {
     expect(store.get('evidence:NBOPS-1')).toEqual(r.value);
   });
 
+  it('reads the status category of the incident and linked issues; the hashes are those of the same content without it', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    const before = (await collect()).value!.items as unknown as Array<{ id: string; contentHash: string }>;
+    // the same content on a Chinese-language site, with status categories
+    const [, issue] = responses['/rest/api/3/issue/NBOPS-1'] as [number, { fields: Record<string, unknown> }];
+    issue.fields.status = { name: '開放', statusCategory: { key: 'new' } };
+    responses['/rest/api/3/issue/PAY-1'] = [
+      200,
+      { key: 'PAY-1', fields: { summary: 'Gateway', status: { name: '完成', statusCategory: { key: 'done' } }, description: text('Latency') } },
+    ];
+    requested.length = 0;
+    const after = (await collect()).value!.items as unknown as Array<{ id: string; contentHash: string; status?: string; statusCategory?: { key: string } }>;
+    expect(requested.find((p) => p.startsWith('/rest/api/3/issue/NBOPS-1?'))).toMatch(/fields=[^&]*status/);
+    expect(after[0]).toMatchObject({ id: 'E1', status: '開放', statusCategory: { key: 'new' } });
+    expect(after[2]).toMatchObject({ id: 'E3', status: '完成', statusCategory: { key: 'done' } });
+    expect(after.map((e) => [e.id, e.contentHash])).toEqual(before.map((e) => [e.id, e.contentHash]));
+  });
+
   it('searches Confluence with keywords from the incident and linked summaries, ranked by relevance', async () => {
     store.set('case:NBOPS-1', classifiedCase);
     await collect();

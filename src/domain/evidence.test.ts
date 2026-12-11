@@ -20,6 +20,7 @@ import {
   commentTime,
   truncateChars,
   fitToBudget,
+  isEvidenceRecord,
   pageBodyText,
   type ConfluencePageResponse,
   type ConfluenceSearchResponse,
@@ -538,5 +539,70 @@ describe('adfToText', () => {
   it('accepts null and plain strings', () => {
     expect(adfToText(null)).toBe('');
     expect(adfToText('  plain  text ')).toBe('plain text');
+  });
+});
+
+describe('Jira status category (statusCategory.key, language-independent)', () => {
+  /** A site in Chinese: status names are localised, statusCategory.key is not. */
+  const withStatus = (name: string, key?: string) => ({ name, ...(key ? { statusCategory: { key } } : {}) });
+  const localised = (): RawEvidenceSources => {
+    const raw = allOk();
+    raw.issue = { ok: true, value: { ...incident, fields: { ...incident.fields, status: withStatus('開放', 'new') } } };
+    const pay1 = linkedDetail('PAY-1', 'Auth gateway', '處理中', 'Gateway latency spike');
+    const pay2 = linkedDetail('PAY-2', 'DB failover', '完成', 'Primary DB failover');
+    pay1.fields.status = withStatus('處理中', 'indeterminate');
+    pay2.fields.status = withStatus('完成', 'done');
+    raw.linkedIssues = [
+      { key: 'PAY-1', detail: { ok: true, value: pay1 } },
+      { key: 'PAY-2', detail: { ok: true, value: pay2 } },
+    ];
+    return raw;
+  };
+
+  it('the incident and linked issues keep the status name and add statusCategory', () => {
+    const { items } = build(localised());
+    const byRef = Object.fromEntries(items.map((e) => [e.ref, e]));
+    expect(byRef['NBOPS-1']).toMatchObject({ source: 'jira-issue', status: '開放', statusCategory: { key: 'new' } });
+    expect(byRef['PAY-1']).toMatchObject({ status: '處理中', statusCategory: { key: 'indeterminate' } });
+    expect(byRef['PAY-2']).toMatchObject({ status: '完成', statusCategory: { key: 'done' } });
+    // comments and Confluence pages have no status
+    expect(items.filter((e) => e.statusCategory).map((e) => e.ref)).toEqual(['NBOPS-1', 'PAY-1', 'PAY-2']);
+  });
+
+  it('no category, or the "undefined" category, stores none; the name is still kept', () => {
+    const raw = localised();
+    raw.linkedIssues[0].detail = { ok: true, value: { ...linkedDetail('PAY-1', 'Auth gateway', 'Triage', 'x') } };
+    const pay2 = linkedDetail('PAY-2', 'DB failover', 'Odd', 'y');
+    pay2.fields.status = withStatus('Odd', 'undefined');
+    raw.linkedIssues[1].detail = { ok: true, value: pay2 };
+    const { items } = build(raw);
+    const linked = items.filter((e) => e.source === 'jira-linked-issue');
+    expect(linked.map((e) => [e.status, e.statusCategory])).toEqual([
+      ['Triage', undefined],
+      ['Odd', undefined],
+    ]);
+  });
+
+  it('statusCategory is not part of contentHash: the same content hashes the same with or without it', () => {
+    const before = build(allOk()).items; // as collected before statusCategory was read
+    const after = build(localised()).items;
+    expect(after.map((e) => [e.id, e.contentHash])).toEqual(before.map((e) => [e.id, e.contentHash]));
+    // a different status name or category does not change it either
+    const done = localised();
+    (done.issue as { value: JiraIssueResponse }).value.fields.status = withStatus('完成', 'done');
+    expect(build(done).items[0].contentHash).toBe(after[0].contentHash);
+    // the formula is unchanged: SHA-256 of "title\nexcerpt"
+    expect(contentHash('NBOPS-1: Card payments declined', 'Declines since 09:05 UTC.')).toBe(
+      '460e746be11c5d5b402137070fb48cbd439450d031689b16b3a4b16c29a63ca3',
+    );
+  });
+
+  it('stored snapshots: without statusCategory (before this change) they still pass; a malformed one does not', () => {
+    const old: EvidenceRecord = { collectedAt: AT, collectedBy: 'acc-1', items: build(allOk()).items, warnings: [] };
+    expect(old.items.some((e) => 'statusCategory' in e)).toBe(false);
+    expect(isEvidenceRecord(old)).toBe(true);
+    expect(isEvidenceRecord(JSON.parse(JSON.stringify({ ...old, items: build(localised()).items })))).toBe(true);
+    const bad = { ...old, items: [{ ...old.items[0], statusCategory: { key: 'finished' } }] };
+    expect(isEvidenceRecord(bad)).toBe(false);
   });
 });
