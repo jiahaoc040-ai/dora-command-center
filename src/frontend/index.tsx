@@ -72,7 +72,7 @@ import {
   statusCounts,
   TIME_FIELD_KEYS,
   valueWithSpecification,
-  versionLabel,
+  kindVersionNumber,
   type ReportKind,
   type VersionKinds,
 } from '../domain/reportFields';
@@ -121,10 +121,15 @@ const Display = createContext<{
   people: {},
   versionKinds: {},
 });
-/** "Intermediate report v1": numbered per kind; the stored versionId is unchanged. */
+/** "Initial v1" / "Intermediate v1": per-kind number; the stored versionId is unchanged. */
+const displayVersionLabel = (v: { versionId: string; kind: ReportKind }, kinds: VersionKinds): string => {
+  const kind = v.kind === 'initial' ? 'Initial' : 'Intermediate';
+  return `${kind} v${kindVersionNumber(v.versionId, v.kind, kinds)}`;
+};
+
 const useVersionLabel = () => {
   const { versionKinds } = useContext(Display);
-  return (v: { versionId: string; kind: ReportKind }) => versionLabel(v, versionKinds);
+  return (v: { versionId: string; kind: ReportKind }) => displayVersionLabel(v, versionKinds);
 };
 const toDate = (t: Date | string | undefined | null): Date | null => {
   if (t == null || t === '') return null;
@@ -1305,6 +1310,7 @@ const Certificate = ({
   return (
     <Stack space="space.100">
       <Heading size="small">Certificate: {label(report)}</Heading>
+      <Text color="color.text.subtle">internal id {report.versionId}</Text>
       <Inline space="space.050" alignBlock="center" shouldWrap>
         <Text>
           Approved by <Strong>{name(report.approvedBy)}</Strong> at
@@ -1735,7 +1741,7 @@ const CompareSelect = ({
 const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
   const fmt = useFmt();
   const kinds: VersionKinds = Object.fromEntries(versions.map((v) => [v.versionId, v.kind]));
-  const labelOf = (id: string) => (kinds[id] ? versionLabel({ versionId: id, kind: kinds[id] }, kinds) : id);
+  const labelOf = (id: string) => (kinds[id] ? displayVersionLabel({ versionId: id, kind: kinds[id] }, kinds) : id);
   const ids = versions.map((v) => v.versionId);
   const [pair, setPair] = useState(() => defaultComparePair(versions));
   if (!pair) return null;
@@ -1818,8 +1824,9 @@ const VersionHistory = ({
   const who = (id: string | undefined) => (id && history?.ok ? (history.people[id] ?? name(id)) : name(id));
   const chain = history?.ok ? approvedChain(history.value) : null;
   const kinds: VersionKinds = history?.ok ? { ...versionKinds, ...Object.fromEntries(history.value.map((v) => [v.versionId, v.kind])) } : versionKinds;
-  const historyLabel = (v: ReportVersion) => versionLabel(v, kinds);
-  const labelOf = (versionId: string) => (kinds[versionId] ? versionLabel({ versionId, kind: kinds[versionId] }, kinds) : versionId);
+  const historyLabel = (v: ReportVersion) => displayVersionLabel(v, kinds);
+  const labelOf = (versionId: string) =>
+    kinds[versionId] ? displayVersionLabel({ versionId, kind: kinds[versionId] }, kinds) : versionId;
 
   return (
     <Stack space="space.150">
@@ -1842,7 +1849,7 @@ const VersionHistory = ({
             <Stack key={v.versionId} space="space.025">
               <Inline space="space.100" alignBlock="center" shouldWrap>
                 <Strong>{historyLabel(v)}</Strong>
-                <Text>(version id {v.versionId})</Text>
+                <Text color="color.text.subtle">internal id {v.versionId}</Text>
                 <VersionStatus
                   status={
                     sub && isSubmittedLate(sub, submissions, deadlines)
