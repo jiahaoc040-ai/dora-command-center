@@ -6,6 +6,8 @@ import { requesterOf, statusCounts, type ReportReview, type ReportVersion } from
 
 export const FOUR_EYES_MESSAGE = 'Four-eyes rule: the person who requested this draft cannot approve it.';
 export const REVIEW_REASON_MAX = 2000;
+/** Returned with errorCode FORBIDDEN when the caller lacks EDIT_ISSUES on the incident. */
+export const EDIT_PERMISSION_MESSAGE = 'You need Edit issue permission to approve or submit regulatory reports.';
 /** Minimum length of the reason for late submission (Delegated Regulation (EU) 2025/301 Art 5(3)). */
 export const LATE_REASON_MIN = 20;
 

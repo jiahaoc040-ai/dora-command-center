@@ -3,6 +3,7 @@
  * node:crypto: the panel uses the same rules). The hash is computed in
  * certificate.ts.
  */
+import { checkLateReason } from './approval';
 import { parseJiraDateTime } from './jiraDate';
 import type { ReportVersion } from './reportFields';
 
@@ -17,6 +18,12 @@ export interface SubmissionContent {
   submittedAt: string;
   /** accountId from the resolver context. */
   submittedBy: string;
+  /**
+   * Reason for late submission, required when the first submission is after
+   * the initial deadline and the approval recorded no reason; part of the hash
+   * only when present.
+   */
+  lateSubmissionReason?: string;
 }
 
 export interface Submission extends SubmissionContent {
@@ -38,6 +45,28 @@ export interface SubmissionRequest {
   regulatorReference: unknown;
   submittedAt: unknown;
   now: Date;
+  /** Initial deadline of the case (null when its timestamps cannot be parsed). */
+  initialDeadline: Date | null;
+  lateReason?: unknown;
+}
+
+/**
+ * A reason must be given at submission when this is the first submission, it
+ * is after the initial deadline, and the approved version has no reason from
+ * approval (an approval reason is reused, not asked for again).
+ */
+export function submissionNeedsLateReason(
+  version: Pick<ReportVersion, 'lateSubmissionReason'>,
+  existing: Submission[] | undefined,
+  submittedAt: Date,
+  initialDeadline: Date | null,
+): boolean {
+  return (
+    (existing ?? []).length === 0 &&
+    !!initialDeadline &&
+    submittedAt.getTime() > initialDeadline.getTime() &&
+    !version.lateSubmissionReason
+  );
 }
 
 /**
@@ -69,6 +98,9 @@ export function checkSubmission(r: SubmissionRequest): Check<SubmissionContent> 
   if (at.getTime() > r.now.getTime() + SUBMISSION_SKEW_MS) {
     return { ok: false, error: 'The submission time cannot be in the future.' };
   }
+  const needsReason = submissionNeedsLateReason(v, r.existing, at, r.initialDeadline);
+  const reason = checkLateReason(needsReason, r.lateReason);
+  if (!reason.ok) return reason;
   return {
     ok: true,
     value: {
@@ -77,6 +109,7 @@ export function checkSubmission(r: SubmissionRequest): Check<SubmissionContent> 
       regulatorReference: reference,
       submittedAt: at.toISOString(),
       submittedBy: r.submitterId,
+      ...(needsReason ? { lateSubmissionReason: (r.lateReason as string).trim() } : {}),
     },
   };
 }

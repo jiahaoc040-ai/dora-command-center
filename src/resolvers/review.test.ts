@@ -8,11 +8,23 @@ const store = new Map<string, unknown>();
 const definitions = new Map<string, (req: { payload?: unknown; context: unknown }) => Promise<unknown>>();
 const posted: Array<{ path: string; body: unknown }> = [];
 let commentStatus = 201;
+/** EDIT_ISSUES of the caller, per accountId (Authorize API); default allowed. */
+const cannotEdit = new Set<string>();
+let currentCaller = '';
+const interleave: Array<() => void> = [];
 
 vi.mock('@forge/kvs', () => ({
   kvs: {
     get: vi.fn(async (k: string) => structuredClone(store.get(k))),
-    set: vi.fn(async (k: string, v: unknown) => void store.set(k, structuredClone(v))),
+    // returnValue 'PREVIOUS' returns the replaced value, as storage.updateCase expects.
+    set: vi.fn(async (k: string, v: unknown, opts?: { returnValue?: string }) => {
+      // Another writer landing between this write's read and its write.
+      if (k === 'case:NBOPS-1') interleave.shift()?.();
+      const previous = store.get(k);
+      store.set(k, structuredClone(v));
+      return opts?.returnValue === 'PREVIOUS' && previous !== undefined ? { key: k, value: structuredClone(previous) } : undefined;
+    }),
+    delete: vi.fn(async (k: string) => void store.delete(k)),
     transact: () => {
       const writes: Array<[string, unknown]> = [];
       const tx = {
@@ -43,6 +55,9 @@ vi.mock('@forge/api', () => {
       posted.push({ path, body: JSON.parse(init.body ?? 'null') });
       return { ok: commentStatus < 300, status: commentStatus, json: async () => ({ id: '30001' }), text: async () => 'denied' };
     }
+    if (path === '/rest/api/3/issue/NBOPS-1' && query === 'fields=project') {
+      return { ok: true, status: 200, json: async () => ({ id: '10001', fields: { project: { key: 'NBOPS' } } }), text: async () => '' };
+    }
     if (path === '/rest/api/3/user') {
       const id = new URLSearchParams(query).get('accountId') ?? '';
       const name = names[id];
@@ -54,12 +69,17 @@ vi.mock('@forge/api', () => {
     value: strings.reduce((acc, s, i) => acc + s + (i < values.length ? encodeURIComponent(String(values[i])) : ''), ''),
   });
   const client = { requestJira, requestConfluence: requestJira };
-  return { default: { asUser: () => client, asApp: () => client }, route };
+  const authorize = () => ({
+    onJiraIssue: (id: string) => ({ canEdit: async () => id === '10001' && !cannotEdit.has(currentCaller) }),
+  });
+  return { default: { asUser: () => client, asApp: () => client }, route, authorize };
 });
 
 const ctx = (accountId: string) => ({ accountId, extension: { issue: { key: 'NBOPS-1' } } });
-const call = async <T>(name: string, accountId: string, payload?: unknown) =>
-  (await definitions.get(name)!({ payload, context: ctx(accountId) })) as T;
+const call = async <T>(name: string, accountId: string, payload?: unknown) => {
+  currentCaller = accountId;
+  return (await definitions.get(name)!({ payload, context: ctx(accountId) })) as T;
+};
 
 type Version = { versionId: string; status: string; hash?: string; prevHash: string | null; approvedBy?: string; approvedAt?: string; body: Record<string, { value: unknown }> };
 type Res = { ok: boolean; error?: string; value?: Version; warning?: string; people?: Record<string, string> };
@@ -85,6 +105,8 @@ const evidence = {
 beforeEach(async () => {
   store.clear();
   posted.length = 0;
+  interleave.length = 0;
+  cannotEdit.clear();
   commentStatus = 201;
   process.env.ENTITY_TIMEZONE = 'Europe/Berlin';
   store.set('case:NBOPS-1', classifiedCase);
@@ -309,5 +331,128 @@ describe('submission to the regulator', () => {
     const r = await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() });
     expect(r.ok).toBe(true);
     expect(r.warning).toMatch(/comment could not be added/);
+  });
+});
+
+describe('concurrent case writes (optimistic writeId, one retry)', () => {
+  type CaseRec = { writeId?: string; reportVersionIds?: string[]; submissions?: Array<{ versionId: string }> };
+  const caseNow = () => store.get('case:NBOPS-1') as CaseRec;
+  /** What a Rovo save-report-draft does to the case: claim the next version id. */
+  const otherDraftLands = () => {
+    const c = caseNow();
+    store.set('case:NBOPS-1', { ...c, reportVersionIds: [...(c.reportVersionIds ?? []), 'v2'], writeId: 'other-1' });
+  };
+
+  it('a draft saved while the submission is written is kept, and the submission too', async () => {
+    await skeleton();
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    interleave.push(otherDraftLands);
+    const r = await call<{ ok: boolean; error?: string }>('submitReport', 'acc-approver', {
+      versionId: 'v1',
+      regulatorReference: 'R',
+      submittedAt: new Date().toISOString(),
+    });
+    expect(r.ok).toBe(true);
+    expect(caseNow().reportVersionIds).toEqual(['v1', 'v2']);
+    expect(caseNow().submissions?.map((x) => x.versionId)).toEqual(['v1']);
+  });
+
+  it('a second race in a row: the submission is refused and the other write is left in place', async () => {
+    await skeleton();
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    const original = structuredClone(caseNow());
+    // A second writer working from the original copy lands during the retry.
+    const stale = { ...original, reportVersionIds: ['v1', 'v3'], writeId: 'other-2' };
+    interleave.push(otherDraftLands, () => store.set('case:NBOPS-1', structuredClone(stale)));
+    posted.length = 0;
+    const r = await call<{ ok: boolean; error?: string }>('submitReport', 'acc-approver', {
+      versionId: 'v1',
+      regulatorReference: 'R',
+      submittedAt: new Date().toISOString(),
+    });
+    expect(r.error).toMatch(/changed by someone else at the same moment/);
+    expect(caseNow()).toEqual(stale);
+    expect(posted).toEqual([]);
+  });
+
+  it('two drafts racing get different version ids', async () => {
+    await skeleton();
+    interleave.push(otherDraftLands);
+    const v = await skeleton();
+    expect(v.versionId).toBe('v3');
+    expect(caseNow().reportVersionIds).toEqual(['v1', 'v2', 'v3']);
+  });
+});
+
+describe('Edit issue permission (Authorize API, EDIT_ISSUES)', () => {
+  const FORBIDDEN = {
+    ok: false,
+    error: 'You need Edit issue permission to approve or submit regulatory reports.',
+    errorCode: 'FORBIDDEN',
+  };
+
+  it('approve, request changes and mark as submitted are refused without it; nothing is written', async () => {
+    await skeleton();
+    cannotEdit.add('acc-viewer');
+    expect(await call('approveReport', 'acc-viewer', { versionId: 'v1', acknowledgedUnknown: 5 })).toEqual(FORBIDDEN);
+    expect(await call('requestReportChanges', 'acc-viewer', { versionId: 'v1', reason: 'Add Member States' })).toEqual(FORBIDDEN);
+    expect((store.get('report:NBOPS-1:v1') as Version).status).toBe('draft');
+
+    await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 });
+    posted.length = 0;
+    expect(
+      await call('submitReport', 'acc-viewer', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() }),
+    ).toEqual(FORBIDDEN);
+    expect((store.get('case:NBOPS-1') as { submissions?: unknown[] }).submissions).toBeUndefined();
+    expect(posted).toEqual([]);
+  });
+
+  it('a user with the permission is allowed (the four-eyes rule still applies to approval)', async () => {
+    await skeleton();
+    expect((await call<Res>('approveReport', 'acc-drafter', { versionId: 'v1', acknowledgedUnknown: 5 })).error).toMatch(/Four-eyes/);
+    expect((await call<Res>('approveReport', 'acc-approver', { versionId: 'v1', acknowledgedUnknown: 5 })).ok).toBe(true);
+  });
+});
+
+describe('late reason at submission', () => {
+  beforeEach(() => {
+    // Classified 5 hours ago: the initial deadline passed an hour ago.
+    store.set('case:NBOPS-1', caseAt(320, 300));
+  });
+  type SubRes = { ok: boolean; error?: string; value?: { submissions?: Array<{ lateSubmissionReason?: string; submissionHash: string }> } };
+
+  it('an approval with a reason is reused; a submission without one needs its own', async () => {
+    await skeleton();
+    await call<Res>('approveReport', 'acc-approver', {
+      versionId: 'v1',
+      acknowledgedUnknown: 5,
+      lateReason: 'Rollback took priority over reporting.',
+    });
+    const r = await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() });
+    expect(r.ok).toBe(true);
+    expect(r.value!.submissions![0].lateSubmissionReason).toBeUndefined();
+  });
+
+  it('approved on time, submitted late: the reason is required and stored with the submission', async () => {
+    // Approval before the deadline: write the approved version directly with an earlier approvedAt.
+    store.set('case:NBOPS-1', caseAt(320, 300));
+    await skeleton();
+    const v1 = store.get('report:NBOPS-1:v1') as Record<string, unknown>;
+    const { approveVersion } = await import('../domain/certificate');
+    const approvedAt = new Date(Date.now() - 290 * 60_000).toISOString(); // 10 min after classification
+    store.set('report:NBOPS-1:v1', approveVersion(v1 as never, 'acc-approver', approvedAt, null));
+
+    const none = await call<SubRes>('submitReport', 'acc-approver', { versionId: 'v1', regulatorReference: 'R', submittedAt: new Date().toISOString() });
+    expect(none.error).toMatch(/reason for late submission of at least 20 characters/);
+    const ok = await call<SubRes>('submitReport', 'acc-approver', {
+      versionId: 'v1',
+      regulatorReference: 'R',
+      submittedAt: new Date().toISOString(),
+      lateReason: ' Regulator portal was unavailable for an hour. ',
+    });
+    expect(ok.ok).toBe(true);
+    expect(ok.value!.submissions![0].lateSubmissionReason).toBe('Regulator portal was unavailable for an hour.');
+    const verified = await call<{ value: { verified: boolean } }>('verifyReport', 'acc-x', { versionId: 'v1' });
+    expect(verified.value.verified).toBe(true);
   });
 });

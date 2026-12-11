@@ -29,9 +29,11 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   from the load time (outage start -108 min, alert -105, DB pool exhausted -95, declared major -80,
   rollback/recovery -10). If Confluence answers, the user can pick a space for the three pages
   (Runbook: payment-gateway Degradation, Service Overview: SEPA Instant Payments, ICT Incident
-  Classification Policy (DORA)); a page whose title already exists in the space is reused as it is
-  (not overwritten) and shown as "Reused existing page: {title}"; otherwise pages are skipped and
-  the reason is shown. It then opens
+  Classification Policy (DORA)), each labelled `dora-demo`. When the space already has a page with
+  that title: if it carries the `dora-demo` label (an earlier demo load) its content is replaced as a
+  new version, so its times match the new incident; otherwise it is reused unchanged and shown as
+  "Reused existing page: {title}". Without Confluence the pages are skipped and the reason is
+  shown. It then opens
   the case (awareness = alert, classified = declared major, so the initial deadline is about 2h40m
   away), collects evidence once, and links to the incident. If a demo incident already exists in
   the project, the panel links to it instead; if Jira answers 404 for it (deleted), the demo can be
@@ -109,16 +111,30 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 
 - **Mark as submitted** on the certificate of the newest approved version: regulator reference
   (required, at most 200 characters) and submission time (UTC, default now; not before
-  approvedAt, not after now + 5 minutes). No four-eyes rule (approval applied it); the submitter
-  is the resolver context user, as for approval. Stored on the case (`case.submissions`) as
-  `{ versionId, versionHash, regulatorReference, submittedAt, submittedBy, submissionHash }` with
-  `submissionHash = SHA-256(canonicalJSON({ versionId, versionHash, regulatorReference,
-  submittedAt, submittedBy }))`; the approved version itself is not rewritten. A Jira comment
+  approvedAt, not after now + 5 minutes). No four-eyes rule (approval applied it). When the first
+  submission is after the initial deadline and the approval recorded no late reason, a "Reason for
+  late submission" (at least 20 characters) is required, stored on the submission and included in
+  its hash; a reason given at approval is reused. Stored on the case (`case.submissions`) as
+  `{ versionId, versionHash, regulatorReference, submittedAt, submittedBy, lateSubmissionReason?,
+  submissionHash }` with `submissionHash = SHA-256(canonicalJSON({ versionId, versionHash,
+  regulatorReference, submittedAt, submittedBy, lateSubmissionReason? }))`; the approved version itself is not rewritten. A Jira comment
   "DORA initial notification v{n} submitted to the regulator by {name} at {time}. Reference: {ref}.
   Submission hash: {hash}" is added. The certificate and the history show the submission; when
-  the first submission is after the initial deadline they show "Submitted late" with the late
-  reason entered at approval. Verify integrity also recomputes the submission hash and checks it
+  the first submission is after the initial deadline they show "Submitted late" with the reason
+  ("Reason (from submission)" or "Reason (from approval)"). Verify integrity also recomputes the submission hash and checks it
   still names the version's hash. The chain summary adds "→ submitted (ref …)".
+
+- Approve, Request changes and Mark as submitted need Edit issues on the incident: the resolver
+  checks `authorize().onJiraIssue(id).canEdit()` (Authorize API, `EDIT_ISSUES`, scope
+  `read:permission:jira`) and otherwise returns `errorCode: 'FORBIDDEN'` with "You need Edit issue
+  permission to approve or submit regulatory reports."
+- Case writes after opening (classify, new report version, submission) go through
+  `storage.updateCase`: optimistic concurrency with a random `writeId` on the case and
+  `kvs.set(..., { returnValue: 'PREVIOUS' })`. If the value replaced was not the one read, the change
+  is applied again on top of it once; if that races too, the other write is put back and the action
+  fails with "try again". (KVS `transact().check` only works on Custom Entities, so a transaction
+  alone cannot guard a plain key.) A new report version claims its id on the case before the
+  version is written.
 
 ### Rovo: DORA Reporting Officer
 
@@ -181,7 +197,7 @@ Open an incident, click the app button above Activity, and approve the
 "Allow access" prompt the first time (the resolver calls the APIs with `asUser()`).
 Adding a scope (`storage:app` on Day 2, `read:space:confluence` on Day 3.1,
 `read:page:confluence` and `read:permission:jira` on Day 4, `read:jira-user` and
-`write:jira-work` on Day 5, `write:page:confluence` on Day 6) is a major version change: deploy
+`write:jira-work` on Day 5, `write:page:confluence` on Day 6, `write:confluence-content` on Day 8.1) is a major version change: deploy
 with `forge deploy --approve MAJOR_VERSION_RULE`, then upgrade both installations
 (`forge install --upgrade -p jira --site <you>.atlassian.net` and
 `forge install --upgrade -p confluence --site <you>.atlassian.net`).

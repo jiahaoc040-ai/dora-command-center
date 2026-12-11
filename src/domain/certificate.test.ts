@@ -181,6 +181,16 @@ describe('submission hash', () => {
     expect(createSubmission(c)).toEqual({ ...c, submissionHash: submissionHash(c) });
   });
 
+  it('a late reason is hashed only when present (on-time hashes unchanged)', () => {
+    const plain = submissionHash(content());
+    const withReason = submissionHash({ ...content(), lateSubmissionReason: 'Regulator portal was unavailable.' });
+    expect(withReason).not.toBe(plain);
+    expect(submissionHash({ ...content(), lateSubmissionReason: undefined })).toBe(plain);
+    const s = createSubmission({ ...content(), lateSubmissionReason: 'Regulator portal was unavailable.' });
+    expect(verifySubmission(s, approved).verified).toBe(true);
+    expect(verifySubmission({ ...s, lateSubmissionReason: 'Edited later on.' }, approved).verified).toBe(false);
+  });
+
   it('every field is covered', () => {
     const base = submissionHash(content());
     for (const k of ['versionId', 'versionHash', 'regulatorReference', 'submittedAt', 'submittedBy'] as const) {

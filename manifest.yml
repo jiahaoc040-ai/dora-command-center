@@ -101,6 +101,10 @@ permissions:
     # NovaBank demo scenario only: creates the runbook / service overview / policy pages
     # in the space the user picks.
     - write:page:confluence
+    # POST /wiki/rest/api/content/{id}/label  (Confluence REST v1: Classic scope write:confluence-content)
+    # Demo scenario only: labels the demo pages dora-demo, so a later load updates them
+    # (PUT /wiki/api/v2/pages/{id}, write:page:confluence) instead of reusing them.
+    - write:confluence-content
     # RegulatoryCase records in Forge KVS (key case:{issueKey})
     - storage:app
 app:

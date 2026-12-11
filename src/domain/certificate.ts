@@ -78,7 +78,11 @@ export function approveVersion(
   };
 }
 
-/** submissionHash = SHA-256(canonicalJSON({ versionId, versionHash, regulatorReference, submittedAt, submittedBy })). */
+/**
+ * submissionHash = SHA-256(canonicalJSON({ versionId, versionHash,
+ * regulatorReference, submittedAt, submittedBy, lateSubmissionReason? })); the
+ * reason key is left out when absent, so on-time submissions hash as before.
+ */
 export const submissionHash = (c: SubmissionContent): string =>
   sha256Hex(
     canonicalJson({
@@ -87,6 +91,7 @@ export const submissionHash = (c: SubmissionContent): string =>
       regulatorReference: c.regulatorReference,
       submittedAt: c.submittedAt,
       submittedBy: c.submittedBy,
+      ...(c.lateSubmissionReason !== undefined ? { lateSubmissionReason: c.lateSubmissionReason } : {}),
     }),
   );
 

@@ -116,7 +116,7 @@ export async function saveReportDraft(payload: unknown, context?: ActionContext)
       );
     }
 
-    const version = await saveReportVersion(issueKey, c.value, validated.body, 'rovo-agent', {
+    const version = await saveReportVersion(issueKey, validated.body, 'rovo-agent', {
       createdBy: requestedBy,
       requestedBy,
     });

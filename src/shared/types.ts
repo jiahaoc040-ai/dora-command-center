@@ -57,14 +57,14 @@ export type EvidenceResult =
 /** approveReport / requestReportChanges: the updated version, names for its people, and a non-fatal warning. */
 export type ApproveResult =
   | { ok: true; value: ReportVersion; people: Record<string, string>; warning?: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; errorCode?: 'FORBIDDEN' };
 
 export type VerifyResult = Section<VerifyOutcome>;
 
 /** submitReport: the case with the new submission, names for its people, and a non-fatal warning. */
 export type SubmitResult =
   | { ok: true; value: RegulatoryCase; people: Record<string, string>; warning?: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; errorCode?: 'FORBIDDEN' };
 
 /** getReportHistory: every version of the case in version order, with names for their people. */
 export type HistoryResult =

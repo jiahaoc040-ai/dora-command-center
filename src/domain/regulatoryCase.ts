@@ -61,6 +61,8 @@ export interface RegulatoryCase {
   reportVersionIds?: string[];
   /** Approved versions recorded as submitted to the regulator, in recording order. */
   submissions?: Submission[];
+  /** Random id of the last write, for optimistic concurrency (storage.updateCase). */
+  writeId?: string;
 }
 
 export type PanelState = 'no-case' | 'open' | 'classified';

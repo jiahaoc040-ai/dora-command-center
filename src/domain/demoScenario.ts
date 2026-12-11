@@ -443,3 +443,27 @@ export interface DemoRecord {
   createdAt: string;
   createdBy: string;
 }
+
+// ---------------------------------------------------------------------------
+// Demo pages: label and update
+// ---------------------------------------------------------------------------
+
+/** Label on pages created by the demo; only labelled pages are updated on a later load. */
+export const DEMO_PAGE_LABEL = 'dora-demo';
+
+/** Body of POST /wiki/rest/api/content/{id}/label (Confluence REST v1, LabelCreateArray). */
+export const demoLabelBody = (): Array<{ prefix: string; name: string }> => [{ prefix: 'global', name: DEMO_PAGE_LABEL }];
+
+/** Whether GET /wiki/api/v2/pages/{id}/labels lists the demo label. */
+export const hasDemoLabel = (labels: Array<{ name?: string }>): boolean => labels.some((l) => l.name === DEMO_PAGE_LABEL);
+
+/** Body of PUT /wiki/api/v2/pages/{id}: the page's new content as the next version. */
+export function demoPageUpdateBody(id: string, page: DemoPage, currentVersion: number) {
+  return {
+    id,
+    status: 'current',
+    title: page.title,
+    body: { representation: 'storage', value: page.storage },
+    version: { number: currentVersion + 1, message: 'NovaBank demo scenario loaded again' },
+  };
+}

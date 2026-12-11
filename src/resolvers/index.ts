@@ -1,5 +1,5 @@
 import Resolver from '@forge/resolver';
-import api, { route, type APIResponse } from '@forge/api';
+import api, { authorize, route, type APIResponse } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import type {
   CaseResult,
@@ -43,8 +43,15 @@ import {
   previousApproved,
   putReportVersion,
   saveReportVersion,
+  updateCase,
 } from '../storage';
-import { checkApproval, checkRequestChanges, isLateSubmission, requestChangesVersion } from '../domain/approval';
+import {
+  checkApproval,
+  checkRequestChanges,
+  EDIT_PERMISSION_MESSAGE,
+  isLateSubmission,
+  requestChangesVersion,
+} from '../domain/approval';
 import { computeDeadlines } from '../domain/deadlines';
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { approveVersion, createSubmission, verifyVersion } from '../domain/certificate';
@@ -55,6 +62,10 @@ import {
   DEMO_CLASSIFICATION,
   demoPages,
   demoLinkedIssues,
+  demoLabelBody,
+  demoPageUpdateBody,
+  hasDemoLabel,
+  DEMO_PAGE_LABEL,
   createdElementNumbers,
   withUntranslatedNames,
   DEMO_PRIORITY_NAME,
@@ -408,7 +419,7 @@ resolver.define('generateSkeleton', async ({ context }): Promise<ReportResult> =
       evidenceIds: new Set(ev.value.items.map((e) => e.id)),
     });
     if (!validated.ok) return { ok: false, error: `Skeleton failed validation: ${validated.errors.join('; ')}` };
-    const version = await saveReportVersion(issueKey, c.value, validated.body, 'skeleton-generator', {
+    const version = await saveReportVersion(issueKey, validated.body, 'skeleton-generator', {
       createdBy: accountId,
     });
     return { ok: true, value: version };
@@ -462,9 +473,14 @@ resolver.define(
         classifiedMajorAt?: unknown;
       };
       // classifiedMajorAt is validated here (not before awarenessAt, not in the future).
-      const regulatoryCase = classifyAsMajor(existing.value, { criteria, rationale, decidedBy, classifiedMajorAt });
-      await kvs.set(caseKey(issueKey), regulatoryCase);
-      return { ok: true, value: regulatoryCase, people: await displayNames([decidedBy]) };
+      // Validate against the case as read (throws with the reason), then write with updateCase.
+      classifyAsMajor(existing.value, { criteria, rationale, decidedBy, classifiedMajorAt });
+      const updated = await updateCase(issueKey, (c) => ({
+        ok: true,
+        value: classifyAsMajor(c, { criteria, rationale, decidedBy, classifiedMajorAt }),
+      }));
+      if (!updated.ok) return updated;
+      return { ok: true, value: updated.value, people: await displayNames([decidedBy]) };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
@@ -555,6 +571,32 @@ async function collectEvidenceFor(issueKey: string, collectedBy: string): Promis
 }
 
 
+/**
+ * EDIT_ISSUES on the incident for the calling user: Authorize API
+ * (authorize().onJiraIssue(id).canEdit(), Jira bulk permissions API, scope
+ * read:permission:jira). The issue id is read as the user (read:jira-work).
+ * Any failure counts as no permission.
+ */
+async function callerCanEditIssue(issueKey: string): Promise<boolean> {
+  try {
+    const res = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=project`, jsonHeaders);
+    if (!res.ok) return false;
+    const { id } = (await res.json()) as { id?: string };
+    return id ? (await authorize().onJiraIssue(id).canEdit()) === true : false;
+  } catch {
+    return false;
+  }
+}
+
+/** Initial deadline of a case, or null when its timestamps cannot be parsed. */
+function initialDeadlineOf(c: RegulatoryCase): Date | null {
+  const awareness = parseJiraDateTime(c.awarenessAt);
+  const classified = parseJiraDateTime(c.classifiedMajorAt);
+  return awareness && classified ? computeDeadlines({ awarenessAt: awareness, classifiedMajorAt: classified }).initialDeadline : null;
+}
+
+const forbidden = () => ({ ok: false as const, error: EDIT_PERMISSION_MESSAGE, errorCode: 'FORBIDDEN' as const });
+
 /** Loads the case and the requested version for the review resolvers. */
 async function loadVersion(
   issueKey: string,
@@ -584,6 +626,7 @@ resolver.define('approveReport', async ({ payload, context }): Promise<ApproveRe
   if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
   const approverId: string | undefined = context.accountId;
   try {
+    if (!(await callerCanEditIssue(issueKey))) return forbidden();
     const { versionId, acknowledgedUnknown, lateReason } = (payload ?? {}) as {
       versionId?: unknown;
       acknowledgedUnknown?: unknown;
@@ -648,6 +691,7 @@ resolver.define('requestReportChanges', async ({ payload, context }): Promise<Ap
   const reviewer: string | undefined = context.accountId;
   if (!reviewer) return { ok: false, error: 'No accountId in resolver context' };
   try {
+    if (!(await callerCanEditIssue(issueKey))) return forbidden();
     const { versionId, reason } = (payload ?? {}) as { versionId?: unknown; reason?: unknown };
     const loaded = await loadVersion(issueKey, versionId);
     if (!loaded.ok) return loaded;
@@ -673,7 +717,9 @@ resolver.define('submitReport', async ({ payload, context }): Promise<SubmitResu
   if (!issueKey) return { ok: false, error: 'No issue in context (is this running in jira:issuePanel?)' };
   const submitterId: string | undefined = context.accountId;
   try {
-    const { versionId, regulatorReference, submittedAt } = (payload ?? {}) as {
+    if (!(await callerCanEditIssue(issueKey))) return forbidden();
+    const { versionId, regulatorReference, submittedAt, lateReason } = (payload ?? {}) as {
+      lateReason?: unknown;
       versionId?: unknown;
       regulatorReference?: unknown;
       submittedAt?: unknown;
@@ -690,18 +736,20 @@ resolver.define('submitReport', async ({ payload, context }): Promise<SubmitResu
       regulatorReference,
       submittedAt,
       now: new Date(),
+      initialDeadline: initialDeadlineOf(regulatoryCase),
+      lateReason,
     });
     if (!check.ok) return check;
     const submission = createSubmission(check.value);
 
-    // Re-read the case just before writing so a version saved meanwhile is kept.
-    const fresh = await getRegulatoryCase(issueKey);
-    if (!fresh.ok || !fresh.value) return { ok: false, error: fresh.ok ? `No regulatory case is open for ${issueKey}` : fresh.error };
-    if (submissionFor(fresh.value.submissions, version.versionId)) {
-      return { ok: false, error: `Version ${version.versionId} is already recorded as submitted.` };
-    }
-    const updated: RegulatoryCase = { ...fresh.value, submissions: [...(fresh.value.submissions ?? []), submission] };
-    await kvs.set(caseKey(issueKey), updated);
+    // Optimistic update: a draft saved by Rovo at the same moment is kept.
+    const written = await updateCase(issueKey, (c) =>
+      submissionFor(c.submissions, version.versionId)
+        ? { ok: false, error: `Version ${version.versionId} is already recorded as submitted.` }
+        : { ok: true, value: { ...c, submissions: [...(c.submissions ?? []), submission] } },
+    );
+    if (!written.ok) return written;
+    const updated = written.value;
 
     const name = (await fetchDisplayName(submission.submittedBy)) ?? submission.submittedBy;
     const text =
@@ -855,11 +903,27 @@ resolver.define('getDemoOptions', async ({ context }): Promise<DemoOptions> => {
   }
 });
 
+/** Adds the dora-demo label (POST /wiki/rest/api/content/{id}/label, scope write:confluence-content); a warning on failure. */
+async function addDemoLabel(id: string, title: string): Promise<string | null> {
+  const res = await api.asUser().requestConfluence(route`/wiki/rest/api/content/${id}/label`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(demoLabelBody()),
+  });
+  return res.ok ? null : `Label ${DEMO_PAGE_LABEL} not added to "${title}": HTTP ${res.status}`;
+}
+
+type DemoPageOutcome = { id: string; outcome: 'created' | 'updated' | 'reused'; warning?: string };
+
 /**
- * Creates a demo page. When that fails and the space already has a page with
- * the same title, that page is reused as it is (not overwritten). Scope: write:page:confluence.
+ * Creates a demo page and labels it dora-demo. When the space already has a
+ * page with that title: if it has the label (created by an earlier load) its
+ * content is replaced as a new version, so its times match the new incident;
+ * otherwise it is reused as it is.
+ * Scopes: write:page:confluence (create, update), read:page:confluence (find,
+ * labels), write:confluence-content (add label).
  */
-async function createDemoPage(spaceId: string, page: DemoPage): Promise<Section<{ id: string; reused: boolean }>> {
+async function createDemoPage(spaceId: string, page: DemoPage): Promise<Section<DemoPageOutcome>> {
   const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -870,13 +934,40 @@ async function createDemoPage(spaceId: string, page: DemoPage): Promise<Section<
       body: { representation: 'storage', value: page.storage },
     }),
   });
-  if (res.ok) return { ok: true, value: { id: String(((await res.json()) as { id?: string | number }).id ?? ''), reused: false } };
+  if (res.ok) {
+    const id = String(((await res.json()) as { id?: string | number }).id ?? '');
+    const warning = await addDemoLabel(id, page.title);
+    return { ok: true, value: { id, outcome: 'created', ...(warning ? { warning } : {}) } };
+  }
   const created = await failure(res, `Confluence create page "${page.title}"`);
-  const existing = await fetchJson<{ results?: Array<{ id?: string | number }> }>('Confluence GET pages', () =>
-    api.asUser().requestConfluence(route`/wiki/api/v2/pages?space-id=${spaceId}&title=${page.title}&limit=${1}`, jsonHeaders),
+  const existing = await fetchJson<{ results?: Array<{ id?: string | number; version?: { number?: number } }> }>(
+    'Confluence GET pages',
+    () => api.asUser().requestConfluence(route`/wiki/api/v2/pages?space-id=${spaceId}&title=${page.title}&limit=${1}`, jsonHeaders),
   );
-  const id = existing.ok ? existing.value.results?.[0]?.id : undefined;
-  return id != null ? { ok: true, value: { id: String(id), reused: true } } : created;
+  const found = existing.ok ? existing.value.results?.[0] : undefined;
+  if (found?.id == null) return created;
+  const id = String(found.id);
+
+  const labels = await fetchJson<{ results?: Array<{ name?: string }> }>('Confluence GET page labels', () =>
+    api.asUser().requestConfluence(route`/wiki/api/v2/pages/${id}/labels?limit=${100}`, jsonHeaders),
+  );
+  if (!labels.ok) return { ok: true, value: { id, outcome: 'reused', warning: labels.error } };
+  if (!hasDemoLabel(labels.value.results ?? [])) return { ok: true, value: { id, outcome: 'reused' } };
+
+  const version = found.version?.number;
+  if (typeof version !== 'number') {
+    return { ok: true, value: { id, outcome: 'reused', warning: `"${page.title}" has no version number; not updated` } };
+  }
+  const put = await api.asUser().requestConfluence(route`/wiki/api/v2/pages/${id}`, {
+    method: 'PUT',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(demoPageUpdateBody(id, page, version)),
+  });
+  if (!put.ok) {
+    const err = await failure(put, `Confluence update page "${page.title}"`);
+    return { ok: true, value: { id, outcome: 'reused', warning: `${err.error}; the page was left as it was` } };
+  }
+  return { ok: true, value: { id, outcome: 'updated' } };
 }
 
 /**
@@ -1036,8 +1127,11 @@ resolver.define('loadDemoScenario', async ({ payload, context }): Promise<DemoRe
         const demoPageList = demoPages(t);
         const pages = await Promise.all(demoPageList.map((pg) => createDemoPage(spaceId, pg)));
         pages.forEach((pg, i) => {
-          if (!pg.ok) warnings.push(pg.error);
-          else if (pg.value.reused) notices.push(`Reused existing page: ${demoPageList[i].title}`);
+          if (!pg.ok) return void warnings.push(pg.error);
+          if (pg.value.warning) warnings.push(pg.value.warning);
+          const title = demoPageList[i].title;
+          if (pg.value.outcome === 'updated') notices.push(`Updated demo page (new version): ${title}`);
+          if (pg.value.outcome === 'reused') notices.push(`Reused existing page: ${title} (not labelled ${DEMO_PAGE_LABEL}, left unchanged)`);
         });
       } else {
         warnings.push(`Confluence space ${spaceId} could not be read; pages were not created`);

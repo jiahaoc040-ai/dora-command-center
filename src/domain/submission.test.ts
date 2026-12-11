@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { checkSubmission, firstSubmission, isSubmittedLate, REGULATOR_REFERENCE_MAX, type Submission, type SubmissionRequest } from './submission';
+import {
+  checkSubmission,
+  firstSubmission,
+  isSubmittedLate,
+  REGULATOR_REFERENCE_MAX,
+  submissionNeedsLateReason,
+  type Submission,
+  type SubmissionRequest,
+} from './submission';
 import type { ReportVersion } from './reportFields';
 
 const approved = (over: Partial<ReportVersion> = {}): ReportVersion =>
@@ -26,6 +34,7 @@ const req = (over: Partial<SubmissionRequest> = {}): SubmissionRequest => ({
   regulatorReference: ' BaFin-2026-0042 ',
   submittedAt: '2026-12-10T11:30:00Z',
   now: NOW,
+  initialDeadline: null,
   ...over,
 });
 const error = (r: ReturnType<typeof checkSubmission>) => (r.ok ? null : r.error);
@@ -105,5 +114,41 @@ describe('first submission and late flag', () => {
   it('a later submission of a corrected version is not a late initial notification', () => {
     expect(isSubmittedLate(correction, [onTime, correction], deadline)).toBe(false);
     expect(isSubmittedLate(late, [late], null)).toBe(false);
+  });
+});
+
+describe('late reason at submission', () => {
+  // Approved 11:00 on time; initial deadline 11:15; submitted 11:30 (late).
+  const deadline = new Date('2026-12-10T11:15:00Z');
+  const lateReq = (over: Partial<SubmissionRequest> = {}) => req({ initialDeadline: deadline, ...over });
+
+  it('needed only for a first, late submission of a version approved without a reason', () => {
+    const at = new Date('2026-12-10T11:30:00Z');
+    expect(submissionNeedsLateReason(approved(), [], at, deadline)).toBe(true);
+    expect(submissionNeedsLateReason(approved(), [], new Date('2026-12-10T11:15:00Z'), deadline)).toBe(false);
+    expect(submissionNeedsLateReason(approved({ lateSubmissionReason: 'Approved late because of the outage' }), [], at, deadline)).toBe(false);
+    expect(submissionNeedsLateReason(approved(), [sub('v1', '2026-12-10T11:10:00.000Z')], at, deadline)).toBe(false);
+    expect(submissionNeedsLateReason(approved(), [], at, null)).toBe(false);
+  });
+
+  it('refuses a late submission without a reason of at least 20 characters', () => {
+    expect(error(checkSubmission(lateReq()))).toMatch(/reason for late submission of at least 20 characters/);
+    expect(error(checkSubmission(lateReq({ lateReason: ' '.repeat(5) + 'x'.repeat(19) })))).toMatch(/at least 20/);
+  });
+
+  it('stores the trimmed reason in the submission content', () => {
+    const r = checkSubmission(lateReq({ lateReason: '  Regulator portal was unavailable until 11:25.  ' }));
+    expect(r).toMatchObject({ ok: true, value: { lateSubmissionReason: 'Regulator portal was unavailable until 11:25.' } });
+  });
+
+  it('an approval reason is reused: nothing is asked or stored', () => {
+    const r = checkSubmission(lateReq({ version: approved({ lateSubmissionReason: 'Approved late because of the outage' }) }));
+    expect(r.ok).toBe(true);
+    expect(r.ok && 'lateSubmissionReason' in r.value).toBe(false);
+  });
+
+  it('on time: no reason, even if one is sent', () => {
+    const r = checkSubmission(lateReq({ submittedAt: '2026-12-10T11:10:00Z', lateReason: 'ignored because it is on time' }));
+    expect(r.ok && 'lateSubmissionReason' in r.value).toBe(false);
   });
 });

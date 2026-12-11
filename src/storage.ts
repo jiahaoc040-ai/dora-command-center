@@ -2,6 +2,7 @@
  * KVS access shared by the panel resolvers and the Rovo actions.
  * Keys: case:{issueKey}, evidence:{issueKey}, report:{issueKey}:{versionId}.
  */
+import { randomUUID } from 'node:crypto';
 import { kvs } from '@forge/kvs';
 import { evidenceKey, isEvidenceRecord, repairStoredUrls, type EvidenceRecord } from './domain/evidence';
 import { caseKey, isRegulatoryCase, type RegulatoryCase } from './domain/regulatoryCase';
@@ -48,26 +49,83 @@ export async function getLatestReport(
   return { ok: true, value: stored };
 }
 
+export const CONCURRENT_UPDATE_MESSAGE =
+  'The regulatory case was changed by someone else at the same moment and this change was not saved. Try again.';
+
 /**
- * Stores a validated body as a new draft version and appends its id to the
- * case, in one KVS transaction.
+ * Read-modify-write of the case with optimistic concurrency.
+ *
+ * KVS transactions cannot check a plain key's current value (transact().check
+ * works on Custom Entities only), so each write stamps the case with a random
+ * `writeId`. The write uses returnValue: 'PREVIOUS', which returns the value it
+ * replaced: if that is not the state this change was based on (another
+ * writeId), another write landed in between and was overwritten, so the change
+ * is applied again on top of it (one retry). If that also races, the value it
+ * replaced is put back and an error is returned.
+ *
+ * Limit: this detects and repairs a lost update after the fact; a reader can
+ * see the overwritten state for the moment between the two writes.
+ *
+ * mutate may be called twice and must only depend on its argument (it returns
+ * an error to refuse the change).
+ */
+export async function updateCase(
+  issueKey: string,
+  mutate: (current: RegulatoryCase) => Section<RegulatoryCase>,
+): Promise<Section<RegulatoryCase>> {
+  const read = await getRegulatoryCase(issueKey);
+  if (!read.ok) return read;
+  if (!read.value) return { ok: false, error: `No regulatory case is open for ${issueKey}` };
+  let base: RegulatoryCase = read.value;
+  // writeId of the value this write expects to replace.
+  let expected = base.writeId;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const next = mutate(base);
+    if (!next.ok) return next;
+    const written: RegulatoryCase = { ...next.value, writeId: randomUUID() };
+    const replaced = await kvs.set<RegulatoryCase, unknown>(caseKey(issueKey), written, {
+      keyPolicy: 'OVERRIDE',
+      returnValue: 'PREVIOUS',
+    });
+    const previous = replaced?.value;
+    if (isRegulatoryCase(previous) && previous.writeId === expected) return { ok: true, value: written };
+    if (!isRegulatoryCase(previous)) {
+      // The case was deleted or replaced by something else meanwhile: undo this write.
+      if (previous === undefined) await kvs.delete(caseKey(issueKey));
+      else await kvs.set(caseKey(issueKey), previous);
+      return { ok: false, error: CONCURRENT_UPDATE_MESSAGE };
+    }
+    if (attempt === 1) {
+      await kvs.set(caseKey(issueKey), previous);
+      return { ok: false, error: CONCURRENT_UPDATE_MESSAGE };
+    }
+    // Re-apply the change on top of the other write; the next write replaces our own first one.
+    base = previous;
+    expected = written.writeId;
+  }
+  return { ok: false, error: CONCURRENT_UPDATE_MESSAGE };
+}
+
+/**
+ * Stores a validated body as a new draft version: the version id is claimed
+ * on the case first (updateCase, so a concurrent submission or draft is not
+ * overwritten and two drafts never get the same id), then the version is written.
  */
 export async function saveReportVersion(
   issueKey: string,
-  regulatoryCase: RegulatoryCase,
   body: InitialNotification,
   draftedBy: DraftedBy,
   drafter: Drafter,
 ): Promise<ReportVersion> {
-  const existing = regulatoryCase.reportVersionIds ?? [];
-  const versionId = nextVersionId(existing);
+  let versionId = '';
+  const updated = await updateCase(issueKey, (c) => {
+    const existing = c.reportVersionIds ?? [];
+    versionId = nextVersionId(existing);
+    return { ok: true, value: { ...c, reportVersionIds: [...existing, versionId] } };
+  });
+  if (!updated.ok) throw new Error(updated.error);
   const version = newReportVersion(versionId, body, draftedBy, new Date().toISOString(), drafter);
-  const updatedCase: RegulatoryCase = { ...regulatoryCase, reportVersionIds: [...existing, versionId] };
-  await kvs
-    .transact()
-    .set(reportKey(issueKey, versionId), version)
-    .set(caseKey(issueKey), updatedCase)
-    .execute();
+  await kvs.set(reportKey(issueKey, versionId), version);
   return version;
 }
 

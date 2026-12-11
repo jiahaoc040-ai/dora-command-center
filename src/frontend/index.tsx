@@ -24,11 +24,18 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { basisLabel, computeDeadlines, deadlineState, formatOverdue, formatRemaining } from '../domain/deadlines';
-import { firstSubmission, isSubmittedLate, REGULATOR_REFERENCE_MAX, submissionFor, type Submission } from '../domain/submission';
+import {
+  firstSubmission,
+  isSubmittedLate,
+  REGULATOR_REFERENCE_MAX,
+  submissionFor,
+  submissionNeedsLateReason,
+  type Submission,
+} from '../domain/submission';
 import { parseJiraDateTime } from '../domain/jiraDate';
 import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
 import { REPORT_FIELDS, statusCounts } from '../domain/reportFields';
-import { FOUR_EYES_MESSAGE, LATE_REASON_MIN } from '../domain/approval';
+import { EDIT_PERMISSION_MESSAGE, FOUR_EYES_MESSAGE, LATE_REASON_MIN } from '../domain/approval';
 import {
   approvedChain,
   chainSummary,
@@ -711,6 +718,12 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
  * Certificate of an approved version, with Verify integrity: the resolver
  * re-reads the version from KVS and recomputes the SHA-256.
  */
+/** Where the late reason comes from: the submission record, else the approval. */
+const lateReasonText = (submission: Submission, approvalReason: string | undefined): string =>
+  submission.lateSubmissionReason
+    ? `Reason (from submission): ${submission.lateSubmissionReason}`
+    : `Reason (from approval): ${approvalReason ?? 'none recorded'}`;
+
 /** Submission recorded for a version: who, when, reference, hash, and late flag with the approval's late reason. */
 const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submission; late: boolean; lateReason?: string }) => {
   const fmt = useFmt();
@@ -725,7 +738,7 @@ const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submissi
         Submitted to the regulator by <Strong>{name(submission.submittedBy)}</Strong> at {fmt(submission.submittedAt)}.
         Reference: {submission.regulatorReference}
       </Text>
-      {late ? <Text>Late submission reason (from approval): {lateReason ?? 'none recorded at approval'}</Text> : null}
+      {late ? <Text>{lateReasonText(submission, lateReason)}</Text> : null}
       <Text>Submission hash:</Text>
       <Code>{submission.submissionHash}</Code>
     </Stack>
@@ -735,9 +748,13 @@ const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submissi
 /** Mark as submitted: regulator reference (required) and submission time (UTC, default now). */
 const SubmitForm = ({
   report,
+  submissions,
+  initialDeadline,
   onSubmitted,
 }: {
   report: ReportVersion;
+  submissions: Submission[];
+  initialDeadline: Date | null;
   onSubmitted: (regulatoryCase: RegulatoryCase, people: Record<string, string>, warning?: string) => void;
 }) => {
   const [open, setOpen] = useState(false);
@@ -745,6 +762,11 @@ const SubmitForm = ({
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [time, setTime] = useState(() => new Date().toISOString().slice(11, 16));
   const submittedAt = utcFromDateAndTime(date, time);
+  // Same rule as the resolver: first submission after the deadline without an approval reason.
+  const needsReason =
+    submittedAt !== null && submissionNeedsLateReason(report, submissions, new Date(submittedAt), initialDeadline);
+  const [lateReason, setLateReason] = useState('');
+  const lateReasonOk = !needsReason || lateReason.trim().length >= LATE_REASON_MIN;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -756,6 +778,7 @@ const SubmitForm = ({
         versionId: report.versionId,
         regulatorReference: reference,
         submittedAt,
+        ...(needsReason ? { lateReason } : {}),
       })) as SubmitResult;
       if (r.ok) onSubmitted(r.value, r.people, r.warning);
       else setError(r.error);
@@ -775,7 +798,11 @@ const SubmitForm = ({
   }
   return (
     <Stack space="space.100">
-      {error ? <Text>Not recorded: {error}</Text> : null}
+      {error ? (
+        <SectionMessage appearance="error" title={error === EDIT_PERMISSION_MESSAGE ? 'Not allowed' : 'Not recorded'}>
+          <Text>{error}</Text>
+        </SectionMessage>
+      ) : null}
       <Label labelFor="regulator-reference">Regulator reference (required)</Label>
       <Textfield
         id="regulator-reference"
@@ -798,8 +825,26 @@ const SubmitForm = ({
       </Inline>
       <TimePreview iso={submittedAt} />
       <Text>Not before the approval time and not in the future.</Text>
+      {needsReason ? (
+        <Stack space="space.050">
+          <Label labelFor="submission-late-reason">
+            Reason for late submission (required, at least {LATE_REASON_MIN} characters)
+          </Label>
+          <TextArea
+            id="submission-late-reason"
+            name="lateReason"
+            value={lateReason}
+            placeholder="Why is the initial notification submitted after its deadline?"
+            onChange={(e) => setLateReason(String(e.target.value ?? ''))}
+          />
+        </Stack>
+      ) : null}
       <Inline space="space.100" alignBlock="center">
-        <Button appearance="primary" isDisabled={busy || reference.trim() === '' || submittedAt === null} onClick={submit}>
+        <Button
+          appearance="primary"
+          isDisabled={busy || reference.trim() === '' || submittedAt === null || !lateReasonOk}
+          onClick={submit}
+        >
           Record submission
         </Button>
         <Button appearance="subtle" isDisabled={busy} onClick={() => setOpen(false)}>
@@ -864,7 +909,7 @@ const Certificate = ({
             lateReason={report.lateSubmissionReason}
           />
         ) : canSubmit ? (
-          <SubmitForm report={report} onSubmitted={onSubmitted} />
+          <SubmitForm report={report} submissions={submissions} initialDeadline={initialDeadline} onSubmitted={onSubmitted} />
         ) : null}
         <Inline space="space.100" alignBlock="center">
           <Button isDisabled={busy} onClick={verify}>
@@ -939,7 +984,7 @@ const ReviewControls = ({
   return (
     <Stack space="space.100">
       {error ? (
-        <SectionMessage appearance="error" title={error === FOUR_EYES_MESSAGE ? 'Not allowed' : 'Review failed'}>
+        <SectionMessage appearance="error" title={error === FOUR_EYES_MESSAGE || error === EDIT_PERMISSION_MESSAGE ? 'Not allowed' : 'Review failed'}>
           <Text>{error}</Text>
         </SectionMessage>
       ) : null}
@@ -1332,7 +1377,7 @@ const VersionHistory = ({
               {sub && isSubmittedLate(sub, submissions, initialDeadline) ? (
                 <Inline space="space.050" alignBlock="center">
                   <Lozenge appearance="moved">Submitted late</Lozenge>
-                  <Text>Reason (from approval): {v.lateSubmissionReason ?? 'none recorded at approval'}</Text>
+                  <Text>{lateReasonText(sub, v.lateSubmissionReason)}</Text>
                 </Inline>
               ) : null}
             </Stack>

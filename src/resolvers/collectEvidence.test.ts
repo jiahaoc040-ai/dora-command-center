@@ -15,7 +15,13 @@ const requested: string[] = [];
 vi.mock('@forge/kvs', () => ({
   kvs: {
     get: vi.fn(async (k: string) => store.get(k)),
-    set: vi.fn(async (k: string, v: unknown) => void store.set(k, v)),
+    // returnValue 'PREVIOUS' returns the replaced value, as storage.updateCase expects.
+    set: vi.fn(async (k: string, v: unknown, opts?: { returnValue?: string }) => {
+      const previous = store.get(k);
+      store.set(k, v);
+      return opts?.returnValue === 'PREVIOUS' && previous !== undefined ? { key: k, value: previous } : undefined;
+    }),
+    delete: vi.fn(async (k: string) => void store.delete(k)),
     transact: () => {
       const writes: Array<[string, unknown]> = [];
       const tx = {

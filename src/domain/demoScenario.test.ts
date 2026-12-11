@@ -21,6 +21,9 @@ import {
   normalizeTypeName,
   pickIssueType,
   pickMainIssueType,
+  demoLabelBody,
+  hasDemoLabel,
+  demoPageUpdateBody,
   withUntranslatedNames,
 } from './demoScenario';
 
@@ -330,5 +333,27 @@ describe('main incident type on the real site (Jira Service Management, [System]
     ];
     expect(pickMainIssueType(types)?.id).toBe('10002');
     expect(pickMainIssueType([types[0], site[3], site[1]])).toBeNull();
+  });
+});
+
+describe('demo page label and update', () => {
+  it('label body and detection', () => {
+    expect(demoLabelBody()).toEqual([{ prefix: 'global', name: 'dora-demo' }]);
+    expect(hasDemoLabel([{ name: 'runbook' }, { name: 'dora-demo' }])).toBe(true);
+    expect(hasDemoLabel([{ name: 'dora-demo-old' }, {}])).toBe(false);
+    expect(hasDemoLabel([])).toBe(false);
+  });
+
+  it('update body: same title, new storage content, next version number', () => {
+    const page = demoPages(demoTimeline(new Date('2026-12-10T20:03:00Z')))[2];
+    const body = demoPageUpdateBody('3572024', page, 4);
+    expect(body).toMatchObject({
+      id: '3572024',
+      status: 'current',
+      title: 'ICT Incident Classification Policy (DORA)',
+      body: { representation: 'storage' },
+      version: { number: 5 },
+    });
+    expect(body.body.value).toContain('an outage from 18:15 UTC to 19:53 UTC');
   });
 });

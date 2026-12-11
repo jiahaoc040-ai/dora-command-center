@@ -19,6 +19,13 @@ vi.mock('@forge/kvs', () => ({
       if (kvsFails) throw new Error('KVS unavailable');
       return store.get(k);
     }),
+    // returnValue 'PREVIOUS' returns the replaced value, as storage.updateCase expects.
+    set: vi.fn(async (k: string, v: unknown, opts?: { returnValue?: string }) => {
+      const previous = store.get(k);
+      store.set(k, v);
+      return opts?.returnValue === 'PREVIOUS' && previous !== undefined ? { key: k, value: previous } : undefined;
+    }),
+    delete: vi.fn(async (k: string) => void store.delete(k)),
     transact: () => {
       const writes: Array<[string, unknown]> = [];
       const tx = {
