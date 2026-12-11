@@ -1125,35 +1125,41 @@ const Certificate = ({
   };
 
   return (
-    <SectionMessage appearance="success" title={`Certificate: ${label(report)}`}>
-      <Stack space="space.100">
+    <Stack space="space.100">
+      <Heading size="small">Certificate: {label(report)}</Heading>
+      <Text>
+        Approved by <Strong>{name(report.approvedBy)}</Strong> at {fmt(report.approvedAt)}
+      </Text>
+      {report.lateSubmissionReason ? (
         <Text>
-          Approved by <Strong>{name(report.approvedBy)}</Strong> at {fmt(report.approvedAt)}
+          <Strong>Late submission.</Strong> Reason: {report.lateSubmissionReason}
         </Text>
-        {report.lateSubmissionReason ? (
-          <Text>
-            <Strong>Late submission.</Strong> Reason: {report.lateSubmissionReason}
-          </Text>
-        ) : null}
-        <Text>SHA-256 (select to copy):</Text>
-        <Code>{report.hash ?? 'missing'}</Code>
-        <Text>Previous approved hash:</Text>
-        <Code>{report.prevHash ?? 'null (first approved version)'}</Code>
-        {submission ? (
-          <SubmissionInfo
-            submission={submission}
-            late={isSubmittedLate(submission, submissions, deadlines)}
-            lateReason={report.lateSubmissionReason}
-          />
-        ) : canSubmit ? (
-          <SubmitForm report={report} submissions={submissions} deadlines={deadlines} onSubmitted={onSubmitted} />
-        ) : null}
-        <Inline space="space.100" alignBlock="center">
-          <Button isDisabled={busy} onClick={verify}>
-            Verify integrity
-          </Button>
-          {busy ? <Spinner size="small" label="Verifying" /> : null}
-        </Inline>
+      ) : null}
+      <Text>SHA-256 (select to copy):</Text>
+      <Code>{report.hash ?? 'missing'}</Code>
+      {report.prevHash ? (
+        <>
+          <Text>Previous hash:</Text>
+          <Code>{report.prevHash}</Code>
+        </>
+      ) : (
+        <Text>Previous hash: — (first approved version)</Text>
+      )}
+      {submission ? (
+        <SubmissionInfo
+          submission={submission}
+          late={isSubmittedLate(submission, submissions, deadlines)}
+          lateReason={report.lateSubmissionReason}
+        />
+      ) : canSubmit ? (
+        <SubmitForm report={report} submissions={submissions} deadlines={deadlines} onSubmitted={onSubmitted} />
+      ) : null}
+      <Inline space="space.100" alignBlock="center">
+        <Button isDisabled={busy} onClick={verify}>
+          Verify integrity
+        </Button>
+        {busy ? <Spinner size="small" label="Verifying" /> : null}
+      </Inline>
         {result && !result.ok ? <Text>Verification failed to run: {result.error}</Text> : null}
         {result && result.ok && result.value.verified ? (
           <Text>
@@ -1179,8 +1185,7 @@ const Certificate = ({
             ) : null}
           </Stack>
         ) : null}
-      </Stack>
-    </SectionMessage>
+    </Stack>
   );
 };
 
