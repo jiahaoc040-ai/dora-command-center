@@ -87,7 +87,7 @@ import {
   preview,
   shortHash,
 } from '../domain/diff';
-import { DEFAULT_TIME_ZONE, formatDualIso, formatDualTime, utcFromDateAndTime } from '../domain/time';
+import { DEFAULT_TIME_ZONE, utcFromDateAndTime } from '../domain/time';
 import type {
   CaseResult,
   DemoOptions,
@@ -126,11 +126,53 @@ const useVersionLabel = () => {
   const { versionKinds } = useContext(Display);
   return (v: { versionId: string; kind: ReportKind }) => versionLabel(v, versionKinds);
 };
-/** "2026-12-10 09:40 UTC (10:40 CET)" */
-const useFmt = () => {
+const toDate = (t: Date | string | undefined | null): Date | null => {
+  if (t == null || t === '') return null;
+  if (t instanceof Date) return Number.isNaN(t.getTime()) ? null : t;
+  const parsed = parseJiraDateTime(t) ?? new Date(t);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const utcStamp = (d: Date): string => {
+  const iso = d.toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+};
+
+const localStamp = (d: Date, timeZone: string): string => {
+  if (timeZone === 'UTC' || timeZone === 'Etc/UTC') return utcStamp(d);
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'short',
+    })
+      .formatToParts(d)
+      .map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} ${parts.timeZoneName}`;
+};
+
+/** UTC on the page; entity local time (Europe/Berlin by default) in a tooltip. */
+const Timestamp = ({ value }: { value: Date | string | undefined | null }) => {
   const { timeZone } = useContext(Display);
-  return (t: Date | string | undefined | null) =>
-    t instanceof Date ? formatDualTime(t, timeZone) : formatDualIso(t, timeZone);
+  const d = toDate(value);
+  if (!d) return <Text>—</Text>;
+  return (
+    <Tooltip content={localStamp(d, timeZone)}>
+      <Text>{utcStamp(d)}</Text>
+    </Tooltip>
+  );
+};
+
+/** UTC string for places that cannot host a Tooltip (diff values, previews). */
+const useFmt = () => (t: Date | string | undefined | null) => {
+  const d = toDate(t);
+  return d ? utcStamp(d) : t ? String(t) : '—';
 };
 /** Display name, falling back to the accountId when the user API could not resolve it. */
 const useName = () => {
@@ -140,9 +182,15 @@ const useName = () => {
 
 /** Preview line under a UTC input: the converted time, or why it is invalid. */
 const TimePreview = ({ iso }: { iso: string | null }) => {
-  const fmt = useFmt();
   const d = iso ? parseJiraDateTime(iso) : null;
-  return <Text>{d ? `= ${fmt(d)}` : 'Not a valid UTC timestamp'}</Text>;
+  return d ? (
+    <Inline space="space.050" alignBlock="center">
+      <Text>=</Text>
+      <Timestamp value={d} />
+    </Inline>
+  ) : (
+    <Text>Not a valid UTC timestamp</Text>
+  );
 };
 
 /** Re-render every 30s so countdowns move without refetching. */
@@ -190,7 +238,6 @@ const DeadlineRow = ({
   /** Set when the time limit fell on a weekend day or bank holiday (Art. 5(4)). */
   adjustment?: DeadlineAdjustment;
 }) => {
-  const fmt = useFmt();
   const { timeZone } = useContext(Display);
   const state = deadlineState(deadline, now, approvedAt, submittedAt);
   const name = labelHint ? (
@@ -207,7 +254,7 @@ const DeadlineRow = ({
     <Stack space="space.050">
       <Inline space="space.100" alignBlock="center">
         {name}
-        <Text>{fmt(deadline)}</Text>
+        <Timestamp value={deadline} />
         {state.kind === 'submitted' ? (
           <VersionStatus status={state.late ? 'submitted-late' : 'submitted'} />
         ) : state.kind === 'approved' ? (
@@ -461,7 +508,6 @@ const RegulatoryCaseSection = ({
   const [classifiedDate, setClassifiedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [classifiedTime, setClassifiedTime] = useState(() => new Date().toISOString().slice(11, 16));
   const classifiedMajorAt = utcFromDateAndTime(classifiedDate, classifiedTime);
-  const fmt = useFmt();
   const name = useName();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -524,10 +570,11 @@ const RegulatoryCaseSection = ({
 
       {state === 'open' && regulatoryCase ? (
         <Stack space="space.100">
-          <Text>
-            Case {regulatoryCase.entityIncidentCode} opened. Awareness:{' '}
-            {fmt(regulatoryCase.awarenessAt)}. Not classified as major yet.
-          </Text>
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            <Text>Case {regulatoryCase.entityIncidentCode} opened. Awareness:</Text>
+            <Timestamp value={regulatoryCase.awarenessAt} />
+            <Text>. Not classified as major yet.</Text>
+          </Inline>
           <Text>Select the DORA major-incident criteria that apply:</Text>
           {MAJOR_CRITERIA.map((criterion) => (
             <Checkbox
@@ -582,14 +629,20 @@ const RegulatoryCaseSection = ({
 
       {state === 'classified' && regulatoryCase?.classification ? (
         <Stack space="space.100">
-          <Text>
-            Case {regulatoryCase.entityIncidentCode}. Aware at {fmt(regulatoryCase.awarenessAt)}.
-          </Text>
-          <Text>
-            Classified as major at {fmt(regulatoryCase.classifiedMajorAt)} by{' '}
-            <Strong>{name(regulatoryCase.classification.decidedBy)}</Strong> (recorded{' '}
-            {fmt(regulatoryCase.classification.decidedAt)}).
-          </Text>
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            <Text>Case {regulatoryCase.entityIncidentCode}. Aware at</Text>
+            <Timestamp value={regulatoryCase.awarenessAt} />
+            <Text>.</Text>
+          </Inline>
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            <Text>Classified as major at</Text>
+            <Timestamp value={regulatoryCase.classifiedMajorAt} />
+            <Text>
+              by <Strong>{name(regulatoryCase.classification.decidedBy)}</Strong> (recorded
+            </Text>
+            <Timestamp value={regulatoryCase.classification.decidedAt} />
+            <Text>).</Text>
+          </Inline>
           <Text>
             Criteria: {regulatoryCase.classification.criteria.map(criterionLabel).join('; ')}
           </Text>
@@ -693,7 +746,6 @@ const EvidenceSection = ({
   const [error, setError] = useState<string | null>(null);
   const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const fmt = useFmt();
 
   const collect = async () => {
     setBusy(true);
@@ -740,10 +792,11 @@ const EvidenceSection = ({
               {expanded ? 'Hide' : 'Show'}
             </Button>
           </Inline>
-          <Text>
-            Collected at {fmt(evidence.collectedAt)}
-            {lastDurationMs !== null ? ` in ${(lastDurationMs / 1000).toFixed(1)} s` : ''}
-          </Text>
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            <Text>Collected at</Text>
+            <Timestamp value={evidence.collectedAt} />
+            {lastDurationMs !== null ? <Text>in {(lastDurationMs / 1000).toFixed(1)} s</Text> : null}
+          </Inline>
 
           {expanded ? (
             <Stack space="space.100">
@@ -931,7 +984,14 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
             </Inline>
             <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
           </Inline>
-          <Text>{valueText}</Text>
+          {field.status !== 'unknown' &&
+          TIME_FIELD_KEYS.has(key) &&
+          typeof field.value === 'string' &&
+          field.value ? (
+            <Timestamp value={field.value} />
+          ) : (
+            <Text>{valueText}</Text>
+          )}
           {field.status === 'inferred' && field.note ? (
             <Text color="color.text.subtle">Inferred from: {field.note}</Text>
           ) : null}
@@ -959,7 +1019,6 @@ const lateReasonText = (submission: Submission, approvalReason: string | undefin
 
 /** Submission recorded for a version: who, when, reference, hash, and late flag with the approval's late reason. */
 const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submission; late: boolean; lateReason?: string }) => {
-  const fmt = useFmt();
   const name = useName();
   return (
     <Stack space="space.050">
@@ -968,9 +1027,12 @@ const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submissi
         <VersionStatus status={late ? 'submitted-late' : 'submitted'} />
       </Inline>
       <Text>
-        Submitted to the regulator by <Strong>{name(submission.submittedBy)}</Strong> at {fmt(submission.submittedAt)}.
-        Reference: {submission.regulatorReference}
+        Submitted to the regulator by <Strong>{name(submission.submittedBy)}</Strong> at
       </Text>
+      <Inline space="space.050" alignBlock="center" shouldWrap>
+        <Timestamp value={submission.submittedAt} />
+        <Text>. Reference: {submission.regulatorReference}</Text>
+      </Inline>
       {late ? <Text>{lateReasonText(submission, lateReason)}</Text> : null}
       <Text>Submission hash:</Text>
       <Code>{submission.submissionHash}</Code>
@@ -1120,7 +1182,6 @@ const Certificate = ({
   canSubmit: boolean;
   onSubmitted: (regulatoryCase: RegulatoryCase, people: Record<string, string>, warning?: string) => void;
 }) => {
-  const fmt = useFmt();
   const name = useName();
   const label = useVersionLabel();
   const submission = submissionFor(submissions, report.versionId);
@@ -1141,9 +1202,12 @@ const Certificate = ({
   return (
     <Stack space="space.100">
       <Heading size="small">Certificate: {label(report)}</Heading>
-      <Text>
-        Approved by <Strong>{name(report.approvedBy)}</Strong> at {fmt(report.approvedAt)}
-      </Text>
+      <Inline space="space.050" alignBlock="center" shouldWrap>
+        <Text>
+          Approved by <Strong>{name(report.approvedBy)}</Strong> at
+        </Text>
+        <Timestamp value={report.approvedAt} />
+      </Inline>
       {report.lateSubmissionReason ? (
         <Text>
           <Strong>Late submission.</Strong> Reason: {report.lateSubmissionReason}
@@ -1350,7 +1414,6 @@ const ReportSection = ({
   onReportChange: (version: ReportVersion | null, people?: Record<string, string>) => void;
   onCaseChange: (regulatoryCase: RegulatoryCase, people: Record<string, string>) => void;
 }) => {
-  const fmt = useFmt();
   const name = useName();
   const label = useVersionLabel();
   const [busy, setBusy] = useState(false);
@@ -1430,14 +1493,17 @@ const ReportSection = ({
             </Strong>
             {reportStatus ? <VersionStatus status={reportStatus} /> : null}
           </Inline>
-          <Text>
-            Drafted by {drafter} at {fmt(report.createdAt)}
-          </Text>
+          <Inline space="space.050" alignBlock="center" shouldWrap>
+            <Text>Drafted by {drafter} at</Text>
+            <Timestamp value={report.createdAt} />
+          </Inline>
           {report.status === 'changes-requested' && report.review ? (
             <SectionMessage appearance="warning" title="Changes requested">
-              <Text>
-                {name(report.review.reviewer)} at {fmt(report.review.reviewedAt)}: {report.review.reason}
-              </Text>
+              <Inline space="space.050" alignBlock="center" shouldWrap>
+                <Text>{name(report.review.reviewer)} at</Text>
+                <Timestamp value={report.review.reviewedAt} />
+                <Text>: {report.review.reason}</Text>
+              </Inline>
             </SectionMessage>
           ) : null}
           <ReportBody report={report} evidence={evidence} />
@@ -1627,7 +1693,6 @@ const VersionHistory = ({
   submissions: Submission[];
   deadlines: DeadlineResult | null;
 }) => {
-  const fmt = useFmt();
   const name = useName();
   const { versionKinds } = useContext(Display);
   const [open, setOpen] = useState(false);
@@ -1685,26 +1750,35 @@ const VersionHistory = ({
                 <Text>
                   {v.draftedBy === 'rovo-agent'
                     ? `Rovo, requested by ${who(v.requestedBy ?? v.createdBy)}`
-                    : `Skeleton, triggered by ${who(v.createdBy)}`}{' '}
-                  · {fmt(v.createdAt)}
+                    : `Skeleton, triggered by ${who(v.createdBy)}`}
                 </Text>
+                <Text>·</Text>
+                <Timestamp value={v.createdAt} />
               </Inline>
               {v.status === 'changes-requested' && v.review ? (
-                <Text>
-                  Changes requested by {who(v.review.reviewer)} at {fmt(v.review.reviewedAt)}: {v.review.reason}
-                </Text>
+                <Inline space="space.050" alignBlock="center" shouldWrap>
+                  <Text>Changes requested by {who(v.review.reviewer)} at</Text>
+                  <Timestamp value={v.review.reviewedAt} />
+                  <Text>: {v.review.reason}</Text>
+                </Inline>
               ) : null}
               {v.status === 'approved' ? (
-                <Text>
-                  Approved by {who(v.approvedBy)} at {fmt(v.approvedAt)} · hash {shortHash(v.hash)} · prev{' '}
-                  {v.prevHash ? shortHash(v.prevHash) : 'none'}
-                </Text>
+                <Inline space="space.050" alignBlock="center" shouldWrap>
+                  <Text>Approved by {who(v.approvedBy)} at</Text>
+                  <Timestamp value={v.approvedAt} />
+                  <Text>
+                    · hash {shortHash(v.hash)} · prev {v.prevHash ? shortHash(v.prevHash) : '— (first approved version)'}
+                  </Text>
+                </Inline>
               ) : null}
               {sub ? (
-                <Text>
-                  Submitted by {who(sub.submittedBy)} at {fmt(sub.submittedAt)} · ref {sub.regulatorReference} ·
-                  submission hash {shortHash(sub.submissionHash)}
-                </Text>
+                <Inline space="space.050" alignBlock="center" shouldWrap>
+                  <Text>Submitted by {who(sub.submittedBy)} at</Text>
+                  <Timestamp value={sub.submittedAt} />
+                  <Text>
+                    · ref {sub.regulatorReference} · submission hash {shortHash(sub.submissionHash)}
+                  </Text>
+                </Inline>
               ) : null}
               {sub && isSubmittedLate(sub, submissions, deadlines) ? (
                 <Text>{lateReasonText(sub, v.lateSubmissionReason)}</Text>
@@ -1781,10 +1855,10 @@ const App = () => {
             <Strong>{incident.value.key}</Strong> {incident.value.summary}
           </Text>
           <Text>Priority: {incident.value.priority ?? 'none'}</Text>
-          <Text>
-            Created:{' '}
-            {formatDualIso(parseJiraDateTime(incident.value.created)?.toISOString() ?? incident.value.created, timeZone)}
-          </Text>
+          <Inline space="space.050" alignBlock="center">
+            <Text>Created:</Text>
+            <Timestamp value={incident.value.created} />
+          </Inline>
         </Stack>
       ) : (
         <ErrorBox title="Could not read the issue" error={incident.error} />
