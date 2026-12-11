@@ -102,7 +102,6 @@ import type {
   ReportField,
   ReportResult,
   ReportVersion,
-  RunbookLink,
   SubmitResult,
   ApproveResult,
   VerifyResult,
@@ -1580,21 +1579,6 @@ const VersionHistory = ({
   );
 };
 
-const Runbooks = ({ runbooks }: { runbooks: RunbookLink[] }) =>
-  runbooks.length === 0 ? (
-    <Text>No pages with "Runbook" in the title in the configured space.</Text>
-  ) : (
-    <List type="unordered">
-      {runbooks.map((r) => (
-        <ListItem key={r.id}>
-          <Link href={r.url} openNewTab>
-            {r.title}
-          </Link>
-        </ListItem>
-      ))}
-    </List>
-  );
-
 const ErrorBox = ({ title, error }: { title: string; error: string }) => (
   <SectionMessage appearance="error" title={title}>
     <Text>{error}</Text>
@@ -1623,7 +1607,7 @@ const App = () => {
     );
   }
 
-  const { incident, regulatoryCase, runbooks, evidence, report, approvedReport, timeZone, calendar, people } = data;
+  const { incident, regulatoryCase, evidence, report, approvedReport, timeZone, calendar, people } = data;
   // Kinds read with the panel, plus versions saved since (a Rovo draft after Reload, a skeleton).
   const versionKinds: VersionKinds = {
     ...data.versionKinds,
@@ -1752,9 +1736,6 @@ const App = () => {
           deadlines={deadlines}
         />
       ) : null}
-
-      <Heading size="small">Runbooks</Heading>
-      {runbooks.ok ? <Runbooks runbooks={runbooks.value} /> : <ErrorBox title="Could not read Confluence" error={runbooks.error} />}
     </Stack>
     </Display.Provider>
   );
