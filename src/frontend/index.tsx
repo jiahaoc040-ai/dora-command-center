@@ -806,6 +806,19 @@ const fieldValueText = (
   return String(value);
 };
 
+const missingNoteFor = (
+  annex: string,
+  label: string,
+  key: string,
+  missing: readonly string[],
+): string | undefined => {
+  const byNumber = new RegExp(`annex i ${annex.replace('.', '\\.')}(?![0-9])`, 'i');
+  return missing.find((m) => {
+    const l = m.toLowerCase();
+    return l.includes(key.toLowerCase()) || l.includes(label.toLowerCase()) || byNumber.test(l);
+  });
+};
+
 /** Cited evidence ids, each linking to the evidence source with its title as tooltip. */
 const EvidenceRefs = ({ ids, evidence }: { ids: string[]; evidence: Evidence[] }) => (
   <Inline space="space.050" alignBlock="center">
@@ -843,8 +856,19 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
   const { versionKinds } = useContext(Display);
   const entries: ReadonlyArray<{ key?: string; label: string; annex: string; inferenceAllowed?: false }> =
     report.kind === 'intermediate' ? INTERMEDIATE_ANNEX : REPORT_FIELDS;
+  const unknownAnnexes = entries
+    .filter((entry) => entry.key && fieldOf(report.body, entry.key).status === 'unknown')
+    .map((entry) => entry.annex);
   return (
   <Stack space="space.150">
+    {unknownAnnexes.length > 0 ? (
+      <SectionMessage
+        appearance="warning"
+        title={`${unknownAnnexes.length} field${unknownAnnexes.length === 1 ? '' : 's'} need input before approval`}
+      >
+        <Text>Fields: {unknownAnnexes.join(', ')}</Text>
+      </SectionMessage>
+    ) : null}
     {entries.map((entry) => {
       const { key, label, annex } = entry;
       if (!key) {
@@ -876,36 +900,37 @@ const ReportBody = ({ report, evidence }: { report: ReportVersion; evidence: Evi
       }
       // Backend-set fields show where the value comes from instead of evidence ids.
       const source = backendSourceText(report.kind, key, field, versionKinds);
+      const unknownNote =
+        field.status === 'unknown'
+          ? (missingNoteFor(annex, label, key, report.body.missingInformation) ?? 'Needs input — no evidence found')
+          : null;
+      const valueText =
+        field.status === 'unknown'
+          ? (unknownNote.startsWith('Needs input') ? unknownNote : `Needs input: ${unknownNote}`)
+          : fieldValueText(key, valueWithSpecification(field) as ReportField<unknown>['value'], fmt);
       return (
         <Stack key={key} space="space.050">
-          <Inline space="space.100" alignBlock="center">
-            <Strong>
-              {annex} {label}
-            </Strong>
-            {isFactOnly(entry) ? <FactOnly /> : null}
+          <Inline space="space.100" alignBlock="center" spread="space-between">
+            <Inline space="space.100" alignBlock="center">
+              <Strong>
+                {annex} {label}
+              </Strong>
+              {isFactOnly(entry) ? <FactOnly /> : null}
+            </Inline>
             <Lozenge appearance={FIELD_STATUS_APPEARANCE[field.status]}>{field.status}</Lozenge>
-            {source ? (
-              <Text>{source}</Text>
-            ) : field.evidenceIds.length > 0 ? (
-              <EvidenceRefs ids={field.evidenceIds} evidence={evidence} />
-            ) : null}
           </Inline>
-          <Text>{fieldValueText(key, valueWithSpecification(field) as ReportField<unknown>['value'], fmt)}</Text>
-          {field.status === 'inferred' && field.note ? <Text>Inference: {field.note}</Text> : null}
+          <Text>{valueText}</Text>
+          {field.status === 'inferred' && field.note ? (
+            <Text color="color.text.subtle">Inferred from: {field.note}</Text>
+          ) : null}
+          {source ? (
+            <Text color="color.text.subtle">{source}</Text>
+          ) : field.evidenceIds.length > 0 ? (
+            <EvidenceRefs ids={field.evidenceIds} evidence={evidence} />
+          ) : null}
         </Stack>
       );
     })}
-    {report.body.missingInformation.length > 0 ? (
-      <SectionMessage appearance="warning" title="Missing information">
-        <List type="unordered">
-          {report.body.missingInformation.map((m, i) => (
-            <ListItem key={i}>
-              <Text>{m}</Text>
-            </ListItem>
-          ))}
-        </List>
-      </SectionMessage>
-    ) : null}
   </Stack>
   );
 };
