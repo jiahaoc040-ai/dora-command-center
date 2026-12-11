@@ -403,14 +403,10 @@ const criterionLabel = (id: MajorCriterionId): string =>
 const RegulatoryCaseSection = ({
   incident,
   regulatoryCase,
-  now,
-  approvedReport,
   onCaseChange,
 }: {
   incident: IncidentInfo;
   regulatoryCase: RegulatoryCase | null;
-  now: Date;
-  approvedReport?: ReportVersion | null;
   onCaseChange: (regulatoryCase: RegulatoryCase, people?: Record<string, string>) => void;
 }) => {
   const state = panelState(regulatoryCase);
@@ -554,8 +550,6 @@ const RegulatoryCaseSection = ({
             Criteria: {regulatoryCase.classification.criteria.map(criterionLabel).join('; ')}
           </Text>
           <Text>Rationale: {regulatoryCase.classification.rationale}</Text>
-          <Heading size="small">DORA deadlines</Heading>
-          <Deadlines regulatoryCase={regulatoryCase} now={now} approvedReport={approvedReport} />
         </Stack>
       ) : null}
     </Stack>
@@ -628,6 +622,7 @@ const EvidenceSection = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const fmt = useFmt();
 
   const collect = async () => {
@@ -658,6 +653,7 @@ const EvidenceSection = ({
 
       {evidence === null ? (
         <Stack space="space.100">
+          <Heading size="small">Evidence</Heading>
           <Text>No evidence has been collected for this incident yet.</Text>
           <Inline space="space.100" alignBlock="center">
             <Button appearance="primary" isDisabled={busy} onClick={collect}>
@@ -668,38 +664,46 @@ const EvidenceSection = ({
         </Stack>
       ) : (
         <Stack space="space.100">
+          <Inline space="space.100" alignBlock="center">
+            <Heading size="small">Evidence ({evidence.items.length} items)</Heading>
+            <Button appearance="subtle" onClick={() => setExpanded((v) => !v)}>
+              {expanded ? 'Hide' : 'Show'}
+            </Button>
+          </Inline>
           <Text>
-            <Strong>
-              Evidence ({evidence.items.length} items, collected at {fmt(evidence.collectedAt)})
-            </Strong>
+            Collected at {fmt(evidence.collectedAt)}
             {lastDurationMs !== null ? ` in ${(lastDurationMs / 1000).toFixed(1)} s` : ''}
           </Text>
 
-          {evidence.warnings.length > 0 ? (
-            <SectionMessage appearance="warning" title="Some sources could not be collected">
-              <List type="unordered">
-                {evidence.warnings.map((w, i) => (
-                  <ListItem key={`${w.source}-${w.ref ?? ''}-${i}`}>
-                    <Text>
-                      {SOURCE_LABEL[w.source].text}
-                      {w.ref ? ` ${w.ref}` : ''}: {w.message}
-                    </Text>
-                  </ListItem>
-                ))}
-              </List>
-            </SectionMessage>
+          {expanded ? (
+            <Stack space="space.100">
+              {evidence.warnings.length > 0 ? (
+                <SectionMessage appearance="warning" title="Some sources could not be collected">
+                  <List type="unordered">
+                    {evidence.warnings.map((w, i) => (
+                      <ListItem key={`${w.source}-${w.ref ?? ''}-${i}`}>
+                        <Text>
+                          {SOURCE_LABEL[w.source].text}
+                          {w.ref ? ` ${w.ref}` : ''}: {w.message}
+                        </Text>
+                      </ListItem>
+                    ))}
+                  </List>
+                </SectionMessage>
+              ) : null}
+
+              {evidence.items.map((e) => (
+                <EvidenceRow key={e.id} evidence={e} />
+              ))}
+
+              <Inline space="space.100" alignBlock="center">
+                <Button isDisabled={busy} onClick={collect}>
+                  Refresh evidence
+                </Button>
+                {busy ? <Spinner size="small" label="Refreshing evidence" /> : null}
+              </Inline>
+            </Stack>
           ) : null}
-
-          {evidence.items.map((e) => (
-            <EvidenceRow key={e.id} evidence={e} />
-          ))}
-
-          <Inline space="space.100" alignBlock="center">
-            <Button isDisabled={busy} onClick={collect}>
-              Refresh evidence
-            </Button>
-            {busy ? <Spinner size="small" label="Refreshing evidence" /> : null}
-          </Inline>
         </Stack>
       )}
     </Stack>
@@ -1668,8 +1672,6 @@ const App = () => {
         <RegulatoryCaseSection
           incident={incident.value}
           regulatoryCase={regulatoryCase.value}
-          now={now}
-          approvedReport={approvedReport.ok ? approvedReport.value : null}
           onCaseChange={(updated, more) =>
             setData((prev) => (prev ? addPeople({ ...prev, regulatoryCase: { ok: true, value: updated } }, more) : prev))
           }
@@ -1681,64 +1683,74 @@ const App = () => {
         />
       )}
 
-      {classified ? (
+      {classified && regulatoryCase.ok && regulatoryCase.value ? (
+        <Stack space="space.100">
+          <Heading size="small">Deadlines</Heading>
+          <Deadlines
+            regulatoryCase={regulatoryCase.value}
+            now={now}
+            approvedReport={approvedReport.ok ? approvedReport.value : null}
+          />
+        </Stack>
+      ) : null}
+
+      {classified && evidence.ok && evidence.value && evidence.value.items.length > 0 ? (
         <>
-          <Heading size="small">Evidence registry</Heading>
-          {evidence.ok ? (
-            <EvidenceSection
-              evidence={evidence.value}
-              onEvidenceChange={(record) =>
-                setData((prev) => (prev ? { ...prev, evidence: { ok: true, value: record } } : prev))
+          <Heading size="small">Regulatory report</Heading>
+          {report.ok ? (
+            <ReportSection
+              report={report.value}
+              approvedReport={approvedReport.ok ? approvedReport.value : null}
+              evidence={evidence.value.items}
+              approvalWouldBeLate={approvalWouldBeLate}
+              submissions={regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []) : []}
+              deadlines={deadlines}
+              onCaseChange={(c, more) =>
+                setData((prev) => (prev ? addPeople({ ...prev, regulatoryCase: { ok: true, value: c } }, more) : prev))
+              }
+              onReportChange={(version, more) =>
+                setData((prev) =>
+                  prev
+                    ? addPeople(
+                        {
+                          ...prev,
+                          report: { ok: true, value: version },
+                          ...(version?.status === 'approved'
+                            ? { approvedReport: { ok: true as const, value: version } }
+                            : {}),
+                        },
+                        more,
+                      )
+                    : prev,
+                )
               }
             />
           ) : (
-            <ErrorBox title="Could not read stored evidence" error={evidence.error} />
+            <ErrorBox title="Could not read the report" error={report.error} />
           )}
-          {evidence.ok && evidence.value && evidence.value.items.length > 0 ? (
-            <>
-              <Heading size="small">Regulatory report</Heading>
-              {report.ok ? (
-                <ReportSection
-                  report={report.value}
-                  approvedReport={approvedReport.ok ? approvedReport.value : null}
-                  evidence={evidence.value.items}
-                  approvalWouldBeLate={approvalWouldBeLate}
-                  submissions={regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []) : []}
-                  deadlines={deadlines}
-                  onCaseChange={(c, more) =>
-                    setData((prev) => (prev ? addPeople({ ...prev, regulatoryCase: { ok: true, value: c } }, more) : prev))
-                  }
-                  onReportChange={(version, more) =>
-                    setData((prev) =>
-                      prev
-                        ? addPeople(
-                            {
-                              ...prev,
-                              report: { ok: true, value: version },
-                              ...(version?.status === 'approved'
-                                ? { approvedReport: { ok: true as const, value: version } }
-                                : {}),
-                            },
-                            more,
-                          )
-                        : prev,
-                    )
-                  }
-                />
-              ) : (
-                <ErrorBox title="Could not read the report" error={report.error} />
-              )}
-              {versionCount > 0 ? (
-                <VersionHistory
-                  key={report.ok && report.value ? `${report.value.versionId}:${report.value.status}` : 'none'}
-                  count={versionCount}
-                  submissions={regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []) : []}
-                  deadlines={deadlines}
-                />
-              ) : null}
-            </>
-          ) : null}
         </>
+      ) : null}
+
+      {classified ? (
+        evidence.ok ? (
+          <EvidenceSection
+            evidence={evidence.value}
+            onEvidenceChange={(record) =>
+              setData((prev) => (prev ? { ...prev, evidence: { ok: true, value: record } } : prev))
+            }
+          />
+        ) : (
+          <ErrorBox title="Could not read stored evidence" error={evidence.error} />
+        )
+      ) : null}
+
+      {classified && evidence.ok && evidence.value && evidence.value.items.length > 0 && versionCount > 0 ? (
+        <VersionHistory
+          key={report.ok && report.value ? `${report.value.versionId}:${report.value.status}` : 'none'}
+          count={versionCount}
+          submissions={regulatoryCase.ok ? (regulatoryCase.value?.submissions ?? []) : []}
+          deadlines={deadlines}
+        />
       ) : null}
 
       <Heading size="small">Runbooks</Heading>
