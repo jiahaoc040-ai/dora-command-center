@@ -80,7 +80,7 @@ modules:
           description: initial or intermediate (the nextReport from get-case-context). Must match the kind in reportJson.
     - key: get-case-status
       name: Get DORA case status
-      function: get-case-status-fn
+      function: mcp-status-fn
       actionVerb: GET
       description: >-
         Read-only. DORA case of a Jira incident: state, classification criteria, the three deadlines
@@ -94,7 +94,7 @@ modules:
           description: Key of the incident issue, e.g. NBOPS-1.
     - key: get-missing-fields
       name: Get missing DORA report fields
-      function: get-missing-fields-fn
+      function: mcp-missing-fn
       actionVerb: GET
       description: >-
         Read-only. Lists the fields of the newest DORA report draft of a Jira incident that are unknown,
@@ -108,7 +108,7 @@ modules:
           description: Key of the incident issue, e.g. NBOPS-1.
     - key: get-report-certificate
       name: Get DORA report certificate
-      function: get-report-certificate-fn
+      function: mcp-cert-fn
       actionVerb: GET
       description: >-
         Read-only. Certificates of the approved DORA report versions of a Jira incident: SHA-256 hash,
@@ -132,11 +132,11 @@ modules:
       handler: index.getCaseContext
     - key: save-report-draft-fn
       handler: index.saveReportDraft
-    - key: get-case-status-fn
+    - key: mcp-status-fn
       handler: index.getCaseStatus
-    - key: get-missing-fields-fn
+    - key: mcp-missing-fn
       handler: index.getMissingFields
-    - key: get-report-certificate-fn
+    - key: mcp-cert-fn
       handler: index.getReportCertificate
 resources:
   - key: main
