@@ -1798,7 +1798,7 @@ const VersionHistory = ({
       <Inline space="space.100" alignBlock="center">
         <Heading size="small">History</Heading>
         <Button appearance="subtle" onClick={open ? () => setOpen(false) : show}>
-          {open ? 'Hide' : `Show history (${count})`}
+          {open ? 'Hide history' : `Show history (${count})`}
         </Button>
         {busy ? <Spinner size="small" label="Loading history" /> : null}
       </Inline>
