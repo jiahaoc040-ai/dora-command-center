@@ -1375,7 +1375,15 @@ const ReportSection = ({
 
   return (
     <Stack space="space.150">
-      <ProgressTracker
+      <Inline space="space.100" alignBlock="center">
+        <Heading size="small">Regulatory report</Heading>
+        <Tooltip content="Fetch the latest saved draft or approved version">
+          <Button appearance="subtle" isDisabled={busy} onClick={() => run('getReport')}>
+            Reload latest version
+          </Button>
+        </Tooltip>
+      </Inline>
+      <ProgressTracker>
         label="Reporting stage"
         items={stageProgress(next).map((st) => ({
           id: st.id,
@@ -1466,9 +1474,6 @@ const ReportSection = ({
             Generate {REPORT_KIND_LABEL[kindToDraft]} skeleton
           </Button>
         ) : null}
-        <Button appearance="subtle" isDisabled={busy} onClick={() => run('getReport')}>
-          Reload report
-        </Button>
         {busy ? <Spinner size="small" label="Working" /> : null}
       </Inline>
     </Stack>
@@ -1624,13 +1629,6 @@ const VersionHistory = ({
     }
   };
 
-  if (!open) {
-    return (
-      <Button appearance="subtle" onClick={show}>
-        Show history ({count})
-      </Button>
-    );
-  }
   const who = (id: string | undefined) => (id && history?.ok ? (history.people[id] ?? name(id)) : name(id));
   const chain = history?.ok ? approvedChain(history.value) : null;
   const kinds: VersionKinds = history?.ok ? { ...versionKinds, ...Object.fromEntries(history.value.map((v) => [v.versionId, v.kind])) } : versionKinds;
@@ -1640,17 +1638,17 @@ const VersionHistory = ({
   return (
     <Stack space="space.150">
       <Inline space="space.100" alignBlock="center">
-        <Strong>Version history</Strong>
-        <Button appearance="subtle" onClick={() => setOpen(false)}>
-          Hide history
+        <Heading size="small">History</Heading>
+        <Button appearance="subtle" onClick={open ? () => setOpen(false) : show}>
+          {open ? 'Hide' : `Show history (${count})`}
         </Button>
         {busy ? <Spinner size="small" label="Loading history" /> : null}
       </Inline>
-      {history && !history.ok ? <Text>Could not load the history: {history.error}</Text> : null}
-      {chain ? (
+      {open && history && !history.ok ? <Text>Could not load the history: {history.error}</Text> : null}
+      {open && chain ? (
         <Text color={chain.broken ? 'color.text.danger' : undefined}>{chainSummary(chain, submissions, labelOf)}</Text>
       ) : null}
-      {history?.ok
+      {open && history?.ok
         ? [...history.value].reverse().map((v) => {
             const sub = submissionFor(submissions, v.versionId);
             const status = historyStatus(v, history.value.at(-1)?.versionId, !!sub);
@@ -1697,7 +1695,7 @@ const VersionHistory = ({
             );
           })
         : null}
-      {history?.ok && history.value.length > 1 ? <VersionCompare versions={history.value} /> : null}
+      {open && history?.ok && history.value.length > 1 ? <VersionCompare versions={history.value} /> : null}
     </Stack>
   );
 };
@@ -1803,9 +1801,8 @@ const App = () => {
 
       {classified && evidence.ok && evidence.value && evidence.value.items.length > 0 ? (
         <>
-          <Heading size="small">Regulatory report</Heading>
           {report.ok ? (
-            <ReportSection
+            <ReportSection>
               report={report.value}
               approvedReport={approvedReport.ok ? approvedReport.value : null}
               evidence={evidence.value.items}
