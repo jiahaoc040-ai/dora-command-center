@@ -221,6 +221,11 @@ const BASIS_TEXT: Record<DeadlineBasis, string> = {
   projected: 'projected — previous report not yet submitted',
 };
 
+const deadlineNameCol = xcss({ minWidth: 'size.1000' });
+
+const remainingAppearance = (remainingMs: number): 'default' | 'moved' | 'removed' =>
+  remainingMs < 24 * 3600_000 ? 'moved' : 'default';
+
 /**
  * One deadline row: countdown while pending, red "Overdue by Xh Ym" once it
  * has passed without an approved report, "Approved" once approved.
@@ -259,50 +264,58 @@ const DeadlineRow = ({
     submittedAt instanceof Date ? `${submittedAt.toISOString().slice(11, 16)} UTC` : null;
   const deltaMs = submittedAt instanceof Date ? submittedAt.getTime() - deadline.getTime() : null;
   return (
-    <Stack space="space.050">
-      <Inline space="space.100" alignBlock="center">
-        {name}
-        <Timestamp value={deadline} />
-        {state.kind === 'submitted' ? (
-          <VersionStatus status={state.late ? 'submitted-late' : 'submitted'} />
-        ) : state.kind === 'approved' ? (
-          <VersionStatus status="approved" />
-        ) : state.kind === 'overdue' ? (
-          <Lozenge appearance="removed" isBold>
-            {formatOverdue(state.overdueMs)}
-          </Lozenge>
-        ) : (
-          <Lozenge appearance={state.remainingMs < 4 * 3600_000 ? 'moved' : 'success'}>
-            {formatRemaining(state.remainingMs)}
-          </Lozenge>
-        )}
+    <Inline space="space.100" alignBlock="start">
+      <Box xcss={deadlineNameCol}>{name}</Box>
+      <Stack space="space.050">
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          <Timestamp value={deadline} />
+          {state.kind === 'submitted' ? (
+            <VersionStatus status={state.late ? 'submitted-late' : 'submitted'} />
+          ) : state.kind === 'approved' ? (
+            <VersionStatus status="approved" />
+          ) : state.kind === 'overdue' ? (
+            <Lozenge appearance="removed" isBold maxWidth={400}>
+              {formatOverdue(state.overdueMs)}
+            </Lozenge>
+          ) : (
+            <Lozenge appearance={remainingAppearance(state.remainingMs)} maxWidth={400}>
+              {formatRemaining(state.remainingMs)}
+            </Lozenge>
+          )}
+        </Inline>
         {basis ? (
-          <Tooltip content={basis === 'submitted' ? 'Counted from the previous report’s recorded submission time.' : 'Previous report has not been submitted yet; this deadline is projected.'}>
+          <Tooltip
+            content={
+              basis === 'submitted'
+                ? 'Counted from the previous report’s recorded submission time.'
+                : 'Previous report has not been submitted yet; this deadline is projected.'
+            }
+          >
             <Text color="color.text.subtle">{BASIS_TEXT[basis]}</Text>
           </Tooltip>
         ) : null}
-      </Inline>
-      {state.kind === 'submitted' && submittedClock && deltaMs !== null ? (
-        state.late ? (
-          <Inline space="space.100" alignBlock="center">
-            <Text color="color.text.subtle">submitted {submittedClock}</Text>
-            <Lozenge appearance="removed">{hoursMinutes(deltaMs)} late</Lozenge>
+        {state.kind === 'submitted' && submittedClock && deltaMs !== null ? (
+          state.late ? (
+            <Inline space="space.100" alignBlock="center">
+              <Text color="color.text.subtle">submitted {submittedClock}</Text>
+              <Lozenge appearance="removed">{hoursMinutes(deltaMs)} late</Lozenge>
+            </Inline>
+          ) : (
+            <Text color="color.text.subtle">
+              submitted {submittedClock} · {hoursMinutes(deltaMs)} early
+            </Text>
+          )
+        ) : null}
+        {adjustment ? (
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Lozenge appearance={adjustment.extendedTo ? 'inprogress' : 'default'}>
+              {adjustment.extendedTo ? 'Extended: weekend / bank holiday' : 'Not extended'}
+            </Lozenge>
+            <Text color="color.text.subtle">{formatAdjustment(adjustment, timeZone)}</Text>
           </Inline>
-        ) : (
-          <Text color="color.text.subtle">
-            submitted {submittedClock} · {hoursMinutes(deltaMs)} early
-          </Text>
-        )
-      ) : null}
-      {adjustment ? (
-        <Inline space="space.100" alignBlock="center">
-          <Lozenge appearance={adjustment.extendedTo ? 'inprogress' : 'default'}>
-            {adjustment.extendedTo ? 'Extended: weekend / bank holiday' : 'Not extended'}
-          </Lozenge>
-          <Text color="color.text.subtle">{formatAdjustment(adjustment, timeZone)}</Text>
-        </Inline>
-      ) : null}
-    </Stack>
+        ) : null}
+      </Stack>
+    </Inline>
   );
 };
 
