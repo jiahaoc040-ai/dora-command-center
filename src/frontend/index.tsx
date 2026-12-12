@@ -840,7 +840,7 @@ const EvidenceSection = ({
         <Stack space="space.100">
           <Inline space="space.100" alignBlock="center">
             <Heading size="small">Evidence ({evidence.items.length} items)</Heading>
-            <Button appearance="subtle" onClick={() => setExpanded((v) => !v)}>
+            <Button appearance="default" onClick={() => setExpanded((v) => !v)}>
               {expanded ? 'Hide' : 'Show'}
             </Button>
           </Inline>
@@ -1099,7 +1099,7 @@ const ReportBody = ({
           <Heading size="small">
             {outOfScope.length} field{outOfScope.length === 1 ? '' : 's'} outside MVP scope
           </Heading>
-          <Button appearance="subtle" onClick={() => setShowOutOfScope((v) => !v)}>
+          <Button appearance="default" onClick={() => setShowOutOfScope((v) => !v)}>
             {showOutOfScope ? 'Hide' : 'Show'}
           </Button>
         </Inline>
@@ -1209,7 +1209,7 @@ const SubmitForm = ({
 
   if (!open) {
     return (
-      <Button onClick={() => setOpen(true)} spacing="compact">
+      <Button appearance="primary" onClick={() => setOpen(true)}>
         Mark as submitted
       </Button>
     );
@@ -1569,7 +1569,7 @@ const ReportSection = ({
       <Inline space="space.100" alignBlock="center">
         <Heading size="small">Regulatory report</Heading>
         <Tooltip content="Fetch the latest saved draft or approved version">
-          <Button appearance="subtle" isDisabled={busy} onClick={() => run('getReport')}>
+          <Button appearance="default" isDisabled={busy} onClick={() => run('getReport')}>
             Reload latest version
           </Button>
         </Tooltip>
@@ -1836,7 +1836,7 @@ const VersionHistory = ({
     <Stack space="space.150">
       <Inline space="space.100" alignBlock="center">
         <Heading size="small">History</Heading>
-        <Button appearance="subtle" onClick={open ? () => setOpen(false) : show}>
+        <Button appearance="default" onClick={open ? () => setOpen(false) : show}>
           {open ? 'Hide history' : `Show history (${count})`}
         </Button>
         {busy ? <Spinner size="small" label="Loading history" /> : null}
