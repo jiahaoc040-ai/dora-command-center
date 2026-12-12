@@ -1921,7 +1921,7 @@ const App = () => {
     return (
       <Box xcss={xcss({ padding: 'space.200' })}>
         <Inline space="space.100" alignBlock="center">
-          <Spinner size="medium" label="Loading DORA case" />
+          <Spinner size="medium" label="Loading DORA case…" />
           <Text>Loading DORA case…</Text>
         </Inline>
       </Box>
