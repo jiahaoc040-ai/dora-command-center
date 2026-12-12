@@ -1968,20 +1968,20 @@ const App = () => {
   return (
     <Display.Provider value={{ timeZone, calendar, people, versionKinds }}>
     <Stack space="space.200">
-      <Heading size="small">Incident</Heading>
       {incident.ok ? (
         regulatoryCase.ok && regulatoryCase.value ? (
-          <Inline space="space.100" alignBlock="center" shouldWrap>
-            <Strong>{regulatoryCase.value.entityIncidentCode}</Strong>
-            <Text>
-              {regulatoryCase.value.entity.name} ({regulatoryCase.value.entity.type.replace(/-/g, ' ')})
-            </Text>
-            <Text>· Aware</Text>
-            <Timestamp value={regulatoryCase.value.awarenessAt} />
-          </Inline>
-        ) : (
-          <Text>No regulatory case opened yet.</Text>
-        )
+          <Stack space="space.100">
+            <Heading size="small">Incident</Heading>
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <Strong>{regulatoryCase.value.entityIncidentCode}</Strong>
+              <Text>
+                {regulatoryCase.value.entity.name} ({regulatoryCase.value.entity.type.replace(/-/g, ' ')})
+              </Text>
+              <Text>· Aware</Text>
+              <Timestamp value={regulatoryCase.value.awarenessAt} />
+            </Inline>
+          </Stack>
+        ) : null
       ) : (
         <ErrorBox title="Could not read the issue" error={incident.error} />
       )}
