@@ -895,9 +895,9 @@ const FIELD_STATUS_UI: Record<FieldStatusDisplay, { text: string; appearance: 's
 };
 
 const FieldStatusBadge = ({ status }: { status: FieldStatusDisplay }) => (
-  <Lozenge appearance={FIELD_STATUS_UI[status].appearance} maxWidth={400}>
-    {FIELD_STATUS_UI[status].text}
-  </Lozenge>
+  <Inline>
+    <Lozenge appearance={FIELD_STATUS_UI[status].appearance}>{FIELD_STATUS_UI[status].text}</Lozenge>
+  </Inline>
 );
 
 const fieldValueText = (
@@ -989,9 +989,9 @@ const NotAssessedField = ({
     <Strong>
       {annex} {label}
     </Strong>
-    {factOnly ? <FactOnlyNote /> : null}
     <FieldStatusBadge status="not-assessed" />
     <Text>{NOT_IN_MVP_TEXT}</Text>
+    {factOnly ? <FactOnlyNote /> : null}
   </Stack>
 );
 
@@ -1072,7 +1072,6 @@ const ReportBody = ({
           <Strong>
             {annex} {label}
           </Strong>
-          {isFactOnly(entry) ? <FactOnlyNote /> : null}
           <FieldStatusBadge status={field.status} />
           {field.status !== 'unknown' &&
           TIME_FIELD_KEYS.has(key) &&
@@ -1082,6 +1081,7 @@ const ReportBody = ({
           ) : (
             <Text>{valueText}</Text>
           )}
+          {isFactOnly(entry) ? <FactOnlyNote /> : null}
           {field.status === 'inferred' && field.note ? (
             <Text color="color.text.subtle">Inferred from: {field.note}</Text>
           ) : null}
