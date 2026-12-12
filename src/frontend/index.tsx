@@ -1136,17 +1136,11 @@ const SubmissionInfo = ({ submission, late, lateReason }: { submission: Submissi
   const fmt = useFmt();
   return (
     <Stack space="space.050">
-      <Inline space="space.100" alignBlock="center">
-        <Strong>Submission</Strong>
-        <VersionStatus status={late ? 'submitted-late' : 'submitted'} />
-      </Inline>
       <Text>
-        Submitted to the regulator by <Strong>{name(submission.submittedBy)}</Strong> at {fmt(submission.submittedAt)}.
-        Reference: {submission.regulatorReference}
+        Submitted to the regulator by {name(submission.submittedBy)} at {fmt(submission.submittedAt)} · Reference:{' '}
+        {submission.regulatorReference} · Submission hash: {submission.submissionHash}
       </Text>
       {late ? <Text>{lateReasonText(submission, lateReason)}</Text> : null}
-      <Text>Submission hash:</Text>
-      <Code>{submission.submissionHash}</Code>
     </Stack>
   );
 };
@@ -1217,6 +1211,7 @@ const SubmitForm = ({
   }
   return (
     <Stack space="space.100">
+      <Heading size="small">Record submission to the regulator</Heading>
       {error ? (
         <SectionMessage appearance="error" title={error === EDIT_PERMISSION_MESSAGE ? 'Not allowed' : 'Not recorded'}>
           <Text>{error}</Text>
@@ -1581,7 +1576,7 @@ const ReportSection = ({
           id: st.id,
           label: st.label,
           status: st.status,
-          percentageComplete: st.status === 'visited' ? 100 : 0,
+          percentageComplete: st.status === 'visited' ? 100 : st.status === 'current' ? 0 : 0,
         }))}
       />
       {next === 'final' ? (
