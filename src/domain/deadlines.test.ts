@@ -11,6 +11,7 @@ import {
   deadlinesJson,
   extensionRules,
   formatAdjustment,
+  INITIAL_BOUND_TEXT,
   localNoon,
   reportingCalendar,
   resolveReportingCalendarConfig,
@@ -21,7 +22,7 @@ import {
 const utc = (iso: string) => new Date(iso);
 const iso = (d: Date) => d.toISOString();
 
-describe('initial deadline = min(classified+4h, awareness+24h)', () => {
+describe('initial deadline: min(classified+4h, awareness+24h) (Art. 5(1)(a)); classified+4h when classified after 24h (Art. 5(2))', () => {
   it('uses classification+4h when classification comes early', () => {
     const r = computeDeadlines({
       awarenessAt: utc('2026-03-10T08:00:00Z'),
@@ -49,13 +50,47 @@ describe('initial deadline = min(classified+4h, awareness+24h)', () => {
     expect(r.initialBoundBy).toBe('classification+4h');
   });
 
-  it('classified after awareness+24h: deadline already passed at classification', () => {
+  it('classified after awareness+24h: classification + 4h under Art. 5(2), not already overdue', () => {
     const r = computeDeadlines({
       awarenessAt: utc('2026-03-10T08:00:00Z'),
       classifiedMajorAt: utc('2026-03-12T08:00:00Z'),
     });
+    expect(iso(r.initialDeadline)).toBe('2026-03-12T12:00:00.000Z');
+    expect(r.initialBoundBy).toBe('late-classification+4h');
+    expect(msRemaining(r.initialDeadline, utc('2026-03-12T08:00:00Z'))).toBe(4 * 3600_000);
+  });
+
+  it('classified exactly 24h after awareness is "within 24 hours": Art. 5(1)(a), capped at awareness+24h', () => {
+    const r = computeDeadlines({
+      awarenessAt: utc('2026-03-10T08:00:00Z'),
+      classifiedMajorAt: utc('2026-03-11T08:00:00Z'),
+    });
     expect(iso(r.initialDeadline)).toBe('2026-03-11T08:00:00.000Z');
-    expect(msRemaining(r.initialDeadline, utc('2026-03-12T08:00:00Z'))).toBeLessThan(0);
+    expect(r.initialBoundBy).toBe('awareness+24h');
+  });
+
+  it('classified 24h and 1 minute after awareness: Art. 5(2), classification + 4h', () => {
+    const r = computeDeadlines({
+      awarenessAt: utc('2026-03-10T08:00:00Z'),
+      classifiedMajorAt: utc('2026-03-11T08:01:00Z'),
+    });
+    expect(iso(r.initialDeadline)).toBe('2026-03-11T12:01:00.000Z');
+    expect(r.initialBoundBy).toBe('late-classification+4h');
+    // the intermediate report is projected from the Art. 5(2) deadline
+    expect(iso(r.intermediateDeadline)).toBe('2026-03-14T12:01:00.000Z');
+  });
+
+  it('the tooltip text names the rule in force', () => {
+    expect(INITIAL_BOUND_TEXT).toEqual({
+      'classification+4h': 'Bound by classification + 4 hours (Art. 5(1)(a))',
+      'awareness+24h': 'Bound by awareness + 24 hours (Art. 5(1)(a))',
+      'late-classification+4h': 'Classified more than 24 hours after awareness: classification + 4 hours (Art. 5(2))',
+    });
+    const d = computeDeadlines({ awarenessAt: utc('2026-03-10T08:00:00Z'), classifiedMajorAt: utc('2026-03-12T08:00:00Z') });
+    expect(deadlinesJson(d, 'Europe/Berlin')).toMatchObject({
+      initialBoundBy: 'late-classification+4h',
+      initialBoundText: 'Classified more than 24 hours after awareness: classification + 4 hours (Art. 5(2))',
+    });
   });
 
   it('crosses the UTC day and year boundary', () => {
@@ -324,6 +359,19 @@ describe('weekends and bank holidays (Delegated Regulation (EU) 2025/301 Art. 5(
   it('state holidays follow ENTITY_HOLIDAY_REGION: Corpus Christi in Hesse, not in Berlin', () => {
     expect(text('2026-06-04T10:00:00Z')).toBe('2026-06-04 (holiday: Fronleichnam) → 2026-06-05 12:00 CEST (Art. 5(4))');
     expect(adjusted('2026-06-04T10:00:00Z', 'initial', reportingCalendar(config({ region: 'DE-BE' }), 'payment-institution'))).toBeNull();
+  });
+
+  it('late classification (Art. 5(2)) on a weekend: extended for an entity Art. 5(5) does not name, not for a credit institution', () => {
+    // aware Wednesday 09:00 CET, classified Saturday 06:00 CET (more than 24h later): limit Saturday 10:00 CET
+    const input = { awarenessAt: utc('2026-12-09T08:00:00Z'), classifiedMajorAt: utc('2026-12-12T05:00:00Z') };
+    const payment = computeDeadlines(input, PAYMENT);
+    expect(payment.initialBoundBy).toBe('late-classification+4h');
+    expect(iso(payment.adjustments.initial!.original)).toBe('2026-12-12T09:00:00.000Z');
+    expect(iso(payment.initialDeadline)).toBe('2026-12-14T11:00:00.000Z');
+    const bank = computeDeadlines(input, BANK);
+    expect(bank.initialBoundBy).toBe('late-classification+4h');
+    expect(iso(bank.initialDeadline)).toBe('2026-12-12T09:00:00.000Z');
+    expect(bank.adjustments.initial).toMatchObject({ extendedTo: null, article: 'Art. 5(5)', exclusion: 'credit institution' });
   });
 
   it('daylight saving changes: noon is local noon', () => {

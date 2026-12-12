@@ -126,6 +126,7 @@ describe('get-case-status', () => {
       deadlines: {
         initial: '2026-12-12T12:00:00.000Z',
         initialBoundBy: 'classification+4h',
+        initialBoundText: 'Bound by classification + 4 hours (Art. 5(1)(a))',
         intermediate: '2026-12-15T10:30:00.000Z',
         intermediateBasis: 'submitted',
         final: '2027-01-15T10:30:00.000Z',

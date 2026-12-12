@@ -5,7 +5,9 @@
  * local calendar date). Arithmetic is done on epoch milliseconds.
  *
  * Time limits, Delegated Regulation (EU) 2025/301 Art. 5 (docs/delegated-2025-301.pdf):
- *   initial      = min(classifiedMajorAt + 4h, awarenessAt + 24h)          Art. 5(1)(a), 5(2)
+ *   initial      = min(classifiedMajorAt + 4h, awarenessAt + 24h)          Art. 5(1)(a)
+ *                  classifiedMajorAt + 4h if classified more than 24h       Art. 5(2)
+ *                  after awareness (exactly 24h counts as "within 24 hours")
  *   intermediate = (initialSubmittedAt ?? initial deadline) + 72h          Art. 5(1)(b)
  *   final        = latestIntermediateSubmittedAt + 1 calendar month       Art. 5(1)(c)
  *                  (projected from the intermediate deadline until one is submitted)
@@ -37,6 +39,18 @@ export interface DeadlineInput {
 
 export type DeadlineKind = 'initial' | 'intermediate' | 'final';
 
+/**
+ * Art. 5(1)(a): classification + 4h, capped at awareness + 24h.
+ * Art. 5(2): classified as major more than 24h after awareness -> classification + 4h.
+ */
+export type InitialBoundBy = 'classification+4h' | 'awareness+24h' | 'late-classification+4h';
+
+export const INITIAL_BOUND_TEXT: Readonly<Record<InitialBoundBy, string>> = {
+  'classification+4h': 'Bound by classification + 4 hours (Art. 5(1)(a))',
+  'awareness+24h': 'Bound by awareness + 24 hours (Art. 5(1)(a))',
+  'late-classification+4h': 'Classified more than 24 hours after awareness: classification + 4 hours (Art. 5(2))',
+};
+
 /** A deadline that fell on a weekend day or a bank holiday (Art. 5(4)). */
 export interface DeadlineAdjustment {
   /** The time limit of Art. 5(1). */
@@ -53,8 +67,8 @@ export interface DeadlineAdjustment {
 export interface DeadlineResult {
   /** The deadline in force: extended to noon of the next working day where Art. 5(4) applies. */
   initialDeadline: Date;
-  /** Which of the two initial-report limits bound the deadline. */
-  initialBoundBy: 'classification+4h' | 'awareness+24h';
+  /** Which initial-report limit applies: one of the two of Art. 5(1)(a), or Art. 5(2). */
+  initialBoundBy: InitialBoundBy;
   intermediateDeadline: Date;
   /** 'submitted' if counted from the actual initial submission, else from the initial deadline. */
   intermediateBasis: DeadlineBasis;
@@ -122,9 +136,15 @@ export function computeDeadlines(input: DeadlineInput, calendar?: ReportingCalen
 
   const byClassification = addHours(input.classifiedMajorAt, 4);
   const byAwareness = addHours(input.awarenessAt, 24);
-  // Ties go to classification+4h; the date is the same either way.
-  const classificationBinds = byClassification.getTime() <= byAwareness.getTime();
-  const initialDeadline = inForce('initial', classificationBinds ? byClassification : byAwareness);
+  // Art. 5(2): not classified within 24 hours of awareness (exactly 24h is still within).
+  // Otherwise Art. 5(1)(a); ties go to classification+4h, the date is the same either way.
+  const initialBoundBy: InitialBoundBy =
+    input.classifiedMajorAt.getTime() > byAwareness.getTime()
+      ? 'late-classification+4h'
+      : byClassification.getTime() <= byAwareness.getTime()
+        ? 'classification+4h'
+        : 'awareness+24h';
+  const initialDeadline = inForce('initial', initialBoundBy === 'awareness+24h' ? byAwareness : byClassification);
 
   const intermediateBasis: DeadlineBasis = input.initialSubmittedAt ? 'submitted' : 'projected';
   const intermediateDeadline = inForce('intermediate', addHours(input.initialSubmittedAt ?? initialDeadline, 72));
@@ -134,7 +154,7 @@ export function computeDeadlines(input: DeadlineInput, calendar?: ReportingCalen
 
   return {
     initialDeadline,
-    initialBoundBy: classificationBinds ? 'classification+4h' : 'awareness+24h',
+    initialBoundBy,
     intermediateDeadline,
     intermediateBasis,
     finalDeadline,
@@ -376,6 +396,8 @@ export interface DeadlinesJson {
   /** Deadlines in force (ISO 8601 UTC), extended where Art. 5(4) applies. */
   initial: string;
   initialBoundBy: DeadlineResult['initialBoundBy'];
+  /** Which rule set the initial deadline, as the panel shows it. */
+  initialBoundText: string;
   intermediate: string;
   intermediateBasis: DeadlineBasis;
   final: string;
@@ -399,6 +421,7 @@ export function deadlinesJson(d: DeadlineResult, timeZone: string): DeadlinesJso
   return {
     initial: d.initialDeadline.toISOString(),
     initialBoundBy: d.initialBoundBy,
+    initialBoundText: INITIAL_BOUND_TEXT[d.initialBoundBy],
     intermediate: d.intermediateDeadline.toISOString(),
     intermediateBasis: d.intermediateBasis,
     final: d.finalDeadline.toISOString(),

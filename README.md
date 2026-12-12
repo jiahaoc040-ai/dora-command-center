@@ -155,7 +155,9 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 ### Deadlines: weekends and bank holidays (Delegated Regulation (EU) 2025/301, Art. 5)
 
 Source: `docs/delegated-2025-301.pdf` (OJ L, 20.2.2025). The time limits are Art. 5(1)(a)-(c)
-and 5(2) (see `src/domain/deadlines.ts`). The weekend rule, as written:
+and 5(2) (see `src/domain/deadlines.ts`): the initial deadline is min(classification + 4h,
+awareness + 24h), or classification + 4h when the incident is classified as major more than 24 hours
+after awareness (Art. 5(2); exactly 24 hours counts as within). The weekend rule, as written:
 
 - Art. 5(4): "Where the time limit for the submission of an initial notification, intermediate
   report, or a final report falls on a weekend day or a bank holiday in the Member State of the

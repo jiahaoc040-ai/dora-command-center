@@ -37,6 +37,7 @@ import {
   type DeadlineBasis,
   type DeadlineResult,
   type ReportingCalendarConfig,
+  INITIAL_BOUND_TEXT,
 } from '../domain/deadlines';
 import { holidayCalendar } from '../domain/holidays';
 import {
@@ -363,11 +364,7 @@ const Deadlines = ({
         label="Initial"
         deadline={r.initialDeadline}
         now={now}
-        labelHint={
-          r.initialBoundBy === 'classification+4h'
-            ? 'Bound by classification + 4 hours (Art. 5(1)(a))'
-            : 'Bound by awareness + 24 hours (Art. 5(2))'
-        }
+        labelHint={INITIAL_BOUND_TEXT[r.initialBoundBy]}
         approvedAt={approvedAt('initial')}
         submittedAt={submittedAt('initial')}
         adjustment={r.adjustments.initial}
