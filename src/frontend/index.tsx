@@ -188,6 +188,8 @@ const useFmt = () => (t: Date | string | undefined | null) => {
   const d = toDate(t);
   return d ? utcStamp(d) : t ? String(t) : '—';
 };
+
+const pluralize = (n: number, singular: string, plural: string): string => (n === 1 ? singular : plural);
 /** Display name, falling back to the accountId when the user API could not resolve it. */
 const useName = () => {
   const { people } = useContext(Display);
@@ -1019,16 +1021,16 @@ const ReportBody = ({
       versionStatus === 'draft' || versionStatus === 'changes-requested' ? (
         <SectionMessage
           appearance="warning"
-          title={`${unknownAnnexes.length} field${unknownAnnexes.length === 1 ? '' : 's'} need input before approval`}
+          title={`${unknownAnnexes.length} ${pluralize(unknownAnnexes.length, 'field needs', 'fields need')} input before approval`}
         >
           <Text>Fields: {unknownAnnexes.join(', ')}</Text>
         </SectionMessage>
       ) : (
         <SectionMessage appearance="information">
           <Text>
-            {versionStatus === 'approved' ? 'Approved' : 'Submitted'} with {unknownAnnexes.length} field
-            {unknownAnnexes.length === 1 ? '' : 's'} still unknown: {unknownAnnexes.join(', ')}. Complete them in
-            the next report.
+            {versionStatus === 'approved' ? 'Approved' : 'Submitted'} with {unknownAnnexes.length}{' '}
+            {pluralize(unknownAnnexes.length, 'field', 'fields')} still unknown: {unknownAnnexes.join(', ')}. Complete{' '}
+            {pluralize(unknownAnnexes.length, 'it', 'them')} in the next report.
           </Text>
         </SectionMessage>
       )
@@ -1096,7 +1098,7 @@ const ReportBody = ({
       <Stack space="space.100">
         <Inline space="space.100" alignBlock="center">
           <Heading size="small">
-            {outOfScope.length} field{outOfScope.length === 1 ? '' : 's'} outside MVP scope
+            {outOfScope.length} {pluralize(outOfScope.length, 'field', 'fields')} outside MVP scope
           </Heading>
           <Button appearance="default" onClick={() => setShowOutOfScope((v) => !v)}>
             {showOutOfScope ? 'Hide' : 'Show'}
@@ -1428,7 +1430,7 @@ const ReviewControls = ({
       ) : null}
       {unknown > 0 ? (
         <Checkbox
-          label={`I acknowledge ${unknown} fields are unknown and will be reported later`}
+          label={`I acknowledge ${unknown} ${pluralize(unknown, 'field is', 'fields are')} unknown and will be reported later`}
           value="acknowledge-unknown"
           isChecked={acknowledged}
           onChange={(e) => setAcknowledged(e.target.checked === true)}
