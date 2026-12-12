@@ -8,9 +8,14 @@ import {
   parseAwarenessAt,
   validateClassifiedMajorAt,
   validateCriteria,
+  ART_8_1_ERROR,
+  ART_9_5_B_LABEL,
   MAJOR_CRITERIA,
+  meetsArt81,
+  type MajorCriterionId,
   type RegulatoryCase,
 } from './regulatoryCase';
+import { DEMO_CLASSIFICATION } from './demoScenario';
 
 const entity = { name: 'NovaBank', lei: '', type: 'credit-institution', memberState: 'DE' };
 const now = new Date('2026-12-10T09:40:00Z');
@@ -25,6 +30,9 @@ function opened(): RegulatoryCase {
   });
 }
 
+/** Meets Delegated Regulation (EU) 2024/1772 Art. 8(1): critical services plus two other criteria. */
+const MAJOR: MajorCriterionId[] = ['clients-transactions', 'geographical-spread', 'critical-services'];
+
 describe('panel state machine', () => {
   it('no case -> open -> classified', () => {
     expect(panelState(null)).toBe('no-case');
@@ -36,7 +44,7 @@ describe('panel state machine', () => {
     expect(open.classification).toBeUndefined();
 
     const classified = classifyAsMajor(open, {
-      criteria: ['critical-services', 'clients-transactions'],
+      criteria: ['critical-services', 'geographical-spread', 'clients-transactions'],
       rationale: 'SEPA Instant Payments unavailable across five member states.',
       decidedBy: 'account-123',
       now,
@@ -45,7 +53,8 @@ describe('panel state machine', () => {
     expect(classified.classifiedMajorAt).toBe('2026-12-10T09:40:00.000Z');
     expect(classified.classification).toEqual({
       // Stored in definition order, not click order.
-      criteria: ['clients-transactions', 'critical-services'],
+      criteria: ['clients-transactions', 'geographical-spread', 'critical-services'],
+      dataLossesArt95b: false,
       decidedBy: 'account-123',
       decidedAt: '2026-12-10T09:40:00.000Z',
       rationale: 'SEPA Instant Payments unavailable across five member states.',
@@ -58,25 +67,25 @@ describe('panel state machine', () => {
 
   it('cannot classify before opening a case', () => {
     expect(() =>
-      classifyAsMajor(null, { criteria: ['data-losses'], rationale: 'x', decidedBy: 'a', now }),
+      classifyAsMajor(null, { criteria: MAJOR, rationale: 'x', decidedBy: 'a', now }),
     ).toThrow(/No regulatory case/);
   });
 
   it('cannot classify twice', () => {
     const classified = classifyAsMajor(opened(), {
-      criteria: ['data-losses'],
+      criteria: MAJOR,
       rationale: 'x',
       decidedBy: 'a',
       now,
     });
     expect(() =>
-      classifyAsMajor(classified, { criteria: ['data-losses'], rationale: 'y', decidedBy: 'b', now }),
+      classifyAsMajor(classified, { criteria: MAJOR, rationale: 'y', decidedBy: 'b', now }),
     ).toThrow(/already been classified/);
   });
 
   it('does not mutate the open case when classifying', () => {
     const open = opened();
-    classifyAsMajor(open, { criteria: ['data-losses'], rationale: 'x', decidedBy: 'a', now });
+    classifyAsMajor(open, { criteria: MAJOR, rationale: 'x', decidedBy: 'a', now });
     expect(open.classification).toBeUndefined();
     expect(open.classifiedMajorAt).toBeUndefined();
   });
@@ -156,17 +165,17 @@ describe('classifyAsMajor validation', () => {
 
   it('requires a rationale and a decidedBy', () => {
     expect(() =>
-      classifyAsMajor(opened(), { criteria: ['data-losses'], rationale: '  ', decidedBy: 'a', now }),
+      classifyAsMajor(opened(), { criteria: MAJOR, rationale: '  ', decidedBy: 'a', now }),
     ).toThrow(/rationale/);
     expect(() =>
-      classifyAsMajor(opened(), { criteria: ['data-losses'], rationale: 'x', decidedBy: '', now }),
+      classifyAsMajor(opened(), { criteria: MAJOR, rationale: 'x', decidedBy: '', now }),
     ).toThrow(/decidedBy/);
   });
 
   it('rejects classification before awareness', () => {
     expect(() =>
       classifyAsMajor(opened(), {
-        criteria: ['data-losses'],
+        criteria: MAJOR,
         rationale: 'x',
         decidedBy: 'a',
         now: new Date('2026-12-10T09:00:00Z'),
@@ -194,7 +203,7 @@ describe('classifiedMajorAt input', () => {
   const openCase2 = () =>
     openCase({ issueKey: 'NBOPS-1', awarenessAt: '2026-12-10T09:12:00Z', entity: entity2, entityIncidentCode: 'NB-NBOPS-1', now: now2 });
   const classify = (classifiedMajorAt: unknown, now = now2) =>
-    classifyAsMajor(openCase2(), { criteria: ['critical-services'], rationale: 'r', decidedBy: 'acc', classifiedMajorAt, now });
+    classifyAsMajor(openCase2(), { criteria: MAJOR, rationale: 'r', decidedBy: 'acc', classifiedMajorAt, now });
 
   it('stores the entered time; decidedAt is when it was recorded', () => {
     const c = classify('2026-12-10T09:40:00.000Z');
@@ -225,5 +234,59 @@ describe('classifiedMajorAt input', () => {
     expect(validateClassifiedMajorAt('2026-12-10T10:40:00+01:00', '2026-12-10T09:12:00.000Z', now2)).toBe(
       '2026-12-10T09:40:00.000Z',
     );
+  });
+});
+
+describe('major incident under Delegated Regulation (EU) 2024/1772 Art. 8(1)', () => {
+  const classify = (criteria: MajorCriterionId[], dataLossesArt95b?: unknown) =>
+    classifyAsMajor(opened(), { criteria, dataLossesArt95b, rationale: 'r', decidedBy: 'acc', now });
+  const others = MAJOR_CRITERIA.map((c) => c.id).filter((id) => id !== 'critical-services');
+
+  it('the error text', () => {
+    expect(ART_8_1_ERROR).toBe(
+      'Not a major incident under Art. 8(1) of Delegated Regulation (EU) 2024/1772: critical services must be affected, plus either the Art. 9(5)(b) data-loss threshold or at least two other criteria.',
+    );
+    expect(ART_9_5_B_LABEL).toMatch(/Art\. 9\(5\)\(b\)/);
+  });
+
+  it('only Economic impact: rejected', () => {
+    expect(() => classify(['economic-impact'])).toThrow(ART_8_1_ERROR);
+  });
+
+  it('Critical services + one other criterion: rejected', () => {
+    expect(() => classify(['critical-services', 'economic-impact'])).toThrow(ART_8_1_ERROR);
+    // Data losses without Art. 9(5)(b) counts as one other threshold (9(5)(a))
+    expect(() => classify(['critical-services', 'data-losses'], false)).toThrow(ART_8_1_ERROR);
+  });
+
+  it('Critical services + two other criteria: accepted', () => {
+    const c = classify(['critical-services', 'economic-impact', 'reputational-impact']);
+    expect(c.classification!.criteria).toEqual(['reputational-impact', 'critical-services', 'economic-impact']);
+    expect(c.classification!.dataLossesArt95b).toBe(false);
+  });
+
+  it('Critical services + Data losses with Art. 9(5)(b): accepted and stored', () => {
+    const c = classify(['critical-services', 'data-losses'], true);
+    expect(c.classification).toMatchObject({ criteria: ['data-losses', 'critical-services'], dataLossesArt95b: true });
+  });
+
+  it('every criterion except Critical services: rejected', () => {
+    expect(() => classify(others, true)).toThrow(ART_8_1_ERROR);
+  });
+
+  it('Art. 9(5)(b) needs Data losses, and must be a boolean', () => {
+    expect(() => classify(['critical-services', 'economic-impact'], true)).toThrow(/only be selected with Data losses/);
+    expect(() => classify(['critical-services', 'data-losses'], 'yes')).toThrow(/true or false/);
+  });
+
+  it('the demo scenario passes', () => {
+    expect(meetsArt81(DEMO_CLASSIFICATION.criteria, false)).toBe(true);
+    expect(classify(DEMO_CLASSIFICATION.criteria).classification!.criteria).toEqual(DEMO_CLASSIFICATION.criteria);
+  });
+
+  it('a stored case classified before this check (no dataLossesArt95b, one criterion) is still read', () => {
+    const stored = { ...opened(), classifiedMajorAt: now.toISOString(), classification: { criteria: ['economic-impact'], decidedBy: 'a', decidedAt: now.toISOString(), rationale: 'r' } };
+    expect(isRegulatoryCase(stored)).toBe(true);
+    expect(panelState(stored as RegulatoryCase)).toBe('classified');
   });
 });

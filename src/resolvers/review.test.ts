@@ -261,7 +261,7 @@ describe('classifyAsMajor with classifiedMajorAt', () => {
   it('rejects a time before awareness, stores a valid one', async () => {
     store.set('case:NBOPS-1', { ...classifiedCase, classification: undefined, classifiedMajorAt: undefined });
     const before = await call<Res>('classifyAsMajor', 'acc-drafter', {
-      criteria: ['critical-services'],
+      criteria: ['clients-transactions', 'geographical-spread', 'critical-services'],
       rationale: 'r',
       classifiedMajorAt: minutesAgo(90),
     });
@@ -270,10 +270,23 @@ describe('classifyAsMajor with classifiedMajorAt', () => {
     const ok = await call<{ ok: boolean; value: { classifiedMajorAt: string }; people: Record<string, string> }>(
       'classifyAsMajor',
       'acc-drafter',
-      { criteria: ['critical-services'], rationale: 'r', classifiedMajorAt: at },
+      { criteria: ['clients-transactions', 'geographical-spread', 'critical-services'], rationale: 'r', classifiedMajorAt: at },
     );
     expect(ok.value.classifiedMajorAt).toBe(at);
     expect(ok.people).toEqual({ 'acc-drafter': 'Dana Drafter' });
+  });
+
+  it('enforces Art. 8(1) of Delegated Regulation (EU) 2024/1772 in the backend, whatever the panel sent', async () => {
+    store.set('case:NBOPS-1', { ...classifiedCase, classification: undefined, classifiedMajorAt: undefined });
+    const res = await call<Res>('classifyAsMajor', 'acc-drafter', { criteria: ['economic-impact'], rationale: 'r' });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/^Not a major incident under Art\. 8\(1\)/);
+    const ok = await call<{ ok: boolean; value: { classification: { dataLossesArt95b: boolean } } }>('classifyAsMajor', 'acc-drafter', {
+      criteria: ['critical-services', 'data-losses'],
+      dataLossesArt95b: true,
+      rationale: 'r',
+    });
+    expect(ok.value.classification.dataLossesArt95b).toBe(true);
   });
 });
 

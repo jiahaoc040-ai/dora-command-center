@@ -56,7 +56,14 @@ import {
   type Submission,
 } from '../domain/submission';
 import { parseJiraDateTime } from '../domain/jiraDate';
-import { MAJOR_CRITERIA, panelState, type MajorCriterionId } from '../domain/regulatoryCase';
+import {
+  ART_8_1_ERROR,
+  ART_9_5_B_LABEL,
+  MAJOR_CRITERIA,
+  meetsArt81,
+  panelState,
+  type MajorCriterionId,
+} from '../domain/regulatoryCase';
 import {
   backendSourceText,
   DURATION_FIELD_KEYS,
@@ -528,6 +535,7 @@ const RegulatoryCaseSection = ({
   const state = panelState(regulatoryCase);
   const [awarenessInput, setAwarenessInput] = useState<string | null>(null);
   const [criteria, setCriteria] = useState<MajorCriterionId[]>([]);
+  const [dataLossesArt95b, setDataLossesArt95b] = useState(false);
   const [rationale, setRationale] = useState('');
   // Classification time, entered as UTC date + time; defaults to now.
   const [classifiedDate, setClassifiedDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -559,8 +567,11 @@ const RegulatoryCaseSection = ({
     }
   };
 
-  const toggleCriterion = (id: MajorCriterionId, checked: boolean) =>
+  const toggleCriterion = (id: MajorCriterionId, checked: boolean) => {
+    if (id === 'data-losses' && !checked) setDataLossesArt95b(false);
     setCriteria((prev) => (checked ? [...prev, id] : prev.filter((c) => c !== id)));
+  };
+  const isMajor = meetsArt81(criteria, dataLossesArt95b);
 
   return (
     <Stack space="space.150">
@@ -602,14 +613,31 @@ const RegulatoryCaseSection = ({
           </Text>
           <Text>Select the DORA major-incident criteria that apply:</Text>
           {MAJOR_CRITERIA.map((criterion) => (
-            <Checkbox
-              key={criterion.id}
-              label={criterion.label}
-              value={criterion.id}
-              isChecked={criteria.includes(criterion.id)}
-              onChange={(e) => toggleCriterion(criterion.id, e.target.checked === true)}
-            />
+            <React.Fragment key={criterion.id}>
+              <Checkbox
+                label={criterion.label}
+                value={criterion.id}
+                isChecked={criteria.includes(criterion.id)}
+                onChange={(e) => toggleCriterion(criterion.id, e.target.checked === true)}
+              />
+              {criterion.id === 'data-losses' ? (
+                <Box xcss={xcss({ paddingInlineStart: 'space.300' })}>
+                  <Checkbox
+                    label={ART_9_5_B_LABEL}
+                    value="data-losses-art-9-5-b"
+                    isChecked={dataLossesArt95b}
+                    isDisabled={!criteria.includes('data-losses')}
+                    onChange={(e) => setDataLossesArt95b(e.target.checked === true)}
+                  />
+                </Box>
+              ) : null}
+            </React.Fragment>
           ))}
+          {criteria.length > 0 && !isMajor ? (
+            <SectionMessage appearance="warning">
+              <Text>{ART_8_1_ERROR}</Text>
+            </SectionMessage>
+          ) : null}
           <Label labelFor="classification-rationale">Rationale</Label>
           <TextArea
             id="classification-rationale"
@@ -639,11 +667,16 @@ const RegulatoryCaseSection = ({
           <Text>Not before the awareness time and not in the future.</Text>
           <Button
             appearance="primary"
-            isDisabled={busy || criteria.length === 0 || rationale.trim() === '' || classifiedMajorAt === null}
+            isDisabled={busy || !isMajor || rationale.trim() === '' || classifiedMajorAt === null}
             onClick={() =>
               run(
                 () =>
-                  invoke<CaseResult>('classifyAsMajor', { criteria, rationale, classifiedMajorAt }) as Promise<CaseResult>,
+                  invoke<CaseResult>('classifyAsMajor', {
+                    criteria,
+                    dataLossesArt95b: criteria.includes('data-losses') && dataLossesArt95b,
+                    rationale,
+                    classifiedMajorAt,
+                  }) as Promise<CaseResult>,
               )
             }
           >

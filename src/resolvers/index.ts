@@ -490,17 +490,18 @@ resolver.define(
     try {
       const existing = await getRegulatoryCase(issueKey);
       if (!existing.ok) return existing;
-      const { criteria, rationale, classifiedMajorAt } = (payload ?? {}) as {
+      const { criteria, rationale, classifiedMajorAt, dataLossesArt95b } = (payload ?? {}) as {
         criteria?: unknown;
         rationale?: unknown;
         classifiedMajorAt?: unknown;
+        dataLossesArt95b?: unknown;
       };
       // classifiedMajorAt is validated here (not before awarenessAt, not in the future).
       // Validate against the case as read (throws with the reason), then write with updateCase.
-      classifyAsMajor(existing.value, { criteria, rationale, decidedBy, classifiedMajorAt });
+      classifyAsMajor(existing.value, { criteria, rationale, decidedBy, classifiedMajorAt, dataLossesArt95b });
       const updated = await updateCase(issueKey, (c) => ({
         ok: true,
-        value: classifyAsMajor(c, { criteria, rationale, decidedBy, classifiedMajorAt }),
+        value: classifyAsMajor(c, { criteria, rationale, decidedBy, classifiedMajorAt, dataLossesArt95b }),
       }));
       if (!updated.ok) return updated;
       return { ok: true, value: updated.value, people: await displayNames([decidedBy]) };

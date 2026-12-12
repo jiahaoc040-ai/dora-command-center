@@ -44,6 +44,11 @@ export interface RegulatoryEntity {
 
 export interface Classification {
   criteria: MajorCriterionId[];
+  /**
+   * Data losses meet the threshold of Delegated Regulation (EU) 2024/1772 Art. 9(5)(b)
+   * (successful, malicious and unauthorised access). Absent on cases classified before it was asked.
+   */
+  dataLossesArt95b?: boolean;
   /** Atlassian accountId of the decider, taken from resolver context only. */
   decidedBy: string;
   /** ISO 8601 UTC timestamp of the decision. */
@@ -156,6 +161,8 @@ export interface ClassifyInput {
   decidedBy: string;
   /** When the incident was classified as major; defaults to now. */
   classifiedMajorAt?: unknown;
+  /** Data losses meet Art. 9(5)(b) of Delegated Regulation (EU) 2024/1772; only with 'data-losses'. */
+  dataLossesArt95b?: unknown;
   /** Injectable clock for tests; defaults to now. */
   now?: Date;
 }
@@ -175,6 +182,33 @@ export function validateCriteria(value: unknown): MajorCriterionId[] {
   return MAJOR_CRITERIA.map((c) => c.id).filter((id) => seen.has(id));
 }
 
+/** Form text for Art. 9(5)(b) of Delegated Regulation (EU) 2024/1772 (docs/delegated-2024-1772.pdf p.8). */
+export const ART_9_5_B_LABEL =
+  'Successful, malicious and unauthorised access to network and information systems that may result in data losses (Art. 9(5)(b))';
+
+export const ART_8_1_ERROR =
+  'Not a major incident under Art. 8(1) of Delegated Regulation (EU) 2024/1772: critical services must be affected, plus either the Art. 9(5)(b) data-loss threshold or at least two other criteria.';
+
+/**
+ * Delegated Regulation (EU) 2024/1772 Art. 8(1) (p.7): major where critical services are
+ * affected (Art. 6) and either (a) the Art. 9(5)(b) threshold is met or (b) two or more of
+ * the other thresholds of Art. 9(1) to (6) are met.
+ */
+export function meetsArt81(criteria: readonly MajorCriterionId[], dataLossesArt95b: boolean): boolean {
+  if (!criteria.includes('critical-services')) return false;
+  if (dataLossesArt95b && criteria.includes('data-losses')) return true;
+  return criteria.filter((c) => c !== 'critical-services').length >= 2;
+}
+
+function validateDataLossesArt95b(value: unknown, criteria: readonly MajorCriterionId[]): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value !== 'boolean') throw new RangeError('dataLossesArt95b must be true or false');
+  if (value && !criteria.includes('data-losses')) {
+    throw new RangeError('The Art. 9(5)(b) threshold can only be selected with Data losses');
+  }
+  return value;
+}
+
 export function classifyAsMajor(
   existing: RegulatoryCase | null | undefined,
   input: ClassifyInput,
@@ -189,6 +223,8 @@ export function classifyAsMajor(
     throw new RangeError('decidedBy (accountId) is required');
   }
   const criteria = validateCriteria(input.criteria);
+  const dataLossesArt95b = validateDataLossesArt95b(input.dataLossesArt95b, criteria);
+  if (!meetsArt81(criteria, dataLossesArt95b)) throw new RangeError(ART_8_1_ERROR);
   const rationale = typeof input.rationale === 'string' ? input.rationale.trim() : '';
   if (rationale === '') {
     throw new RangeError('A classification rationale is required');
@@ -207,6 +243,7 @@ export function classifyAsMajor(
     classifiedMajorAt,
     classification: {
       criteria,
+      dataLossesArt95b,
       decidedBy: input.decidedBy,
       decidedAt,
       rationale,

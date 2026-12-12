@@ -6,7 +6,8 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
 - the regulatory case for the incident, stored in Forge KVS under `case:{issueKey}`:
   1. no case yet: confirm the awareness time (defaults to issue creation, editable) and
      click **Open regulatory case**
-  2. case open: tick the DORA major-incident criteria that apply, write a rationale, enter
+  2. case open: tick the DORA major-incident criteria that apply (under Data losses, also whether
+     the Art. 9(5)(b) threshold of Delegated Regulation (EU) 2024/1772 is met), write a rationale, enter
      when it was classified as major (UTC date + time, default now; validated on the server:
      not before the awareness time, not in the future beyond 5 minutes of clock skew), and
      click **Classify as major** (`decidedBy` is the resolver context accountId, never a
@@ -317,6 +318,13 @@ Reputational impact; Duration and service downtime; Geographical spread; Data lo
 services affected; Economic impact. The ids stored on cases did not change. 3.13 and 3.14 (the
 'Reputational impact' fields) are outside the MVP and are shown as "Not assessed (outside MVP
 scope)" whatever the criteria.
+
+Classification checks Art. 8(1) of Delegated Regulation (EU) 2024/1772
+(`docs/delegated-2024-1772.pdf` p.7) in the backend (`meetsArt81`), and the form checks the same
+before it sends: Critical services affected, plus either the Art. 9(5)(b) data-loss threshold
+(stored as `classification.dataLossesArt95b`, only with Data losses) or at least two other
+criteria. Cases classified before this check are not checked again; cases without
+`dataLossesArt95b` still load. Field 2.5 and the criterion names are unchanged (ITS 2025/302).
 
 Quantity reuse check (second line of defence, `quantityReuseErrors` in
 `src/domain/intermediateReport.ts`): when two quantity fields that count different things (3.4 / 3.5

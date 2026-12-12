@@ -39,7 +39,7 @@ describe('buildCaseContext', () => {
     now: new Date('2026-12-10T09:40:00Z'),
   });
   const classified = classifyAsMajor(open, {
-    criteria: ['critical-services'],
+    criteria: ['reputational-impact', 'critical-services', 'economic-impact'],
     rationale: 'Card payments unavailable.',
     decidedBy: 'acc',
     now: new Date('2026-12-10T10:00:00Z'),
@@ -64,7 +64,7 @@ describe('buildCaseContext', () => {
 
   it('returns the classification criteria and the not-applicable threshold fields', () => {
     expect(buildCaseContext('NBOPS-1', classified, evidence, CAL)).toMatchObject({
-      classificationCriteria: ['critical-services'],
+      classificationCriteria: ['reputational-impact', 'critical-services', 'economic-impact'],
       notApplicableFields: [
         { field: '2.6 geographicalSpread', criterion: 'geographical-spread' },
         { field: '3.18 memberStateImpactTypes', criterion: 'geographical-spread' },
@@ -89,7 +89,11 @@ describe('buildCaseContext', () => {
   it('returns the case, deadlines and evidence', () => {
     const r = buildCaseContext('NBOPS-1', { ...classified, reportVersionIds: ['v1', 'v2'] }, evidence, CAL);
     if (!r.ok) throw new Error(r.message);
-    expect(r.case.classification.criteria).toEqual([{ id: 'critical-services', label: 'Critical services affected' }]);
+    expect(r.case.classification.criteria).toEqual([
+      { id: 'reputational-impact', label: 'Reputational impact' },
+      { id: 'critical-services', label: 'Critical services affected' },
+      { id: 'economic-impact', label: 'Economic impact' },
+    ]);
     // Initial: 4h after classification, capped at 24h after awareness.
     expect(r.deadlines.initial).toBe('2026-12-10T14:00:00.000Z');
     expect(r.evidence.items).toEqual([
