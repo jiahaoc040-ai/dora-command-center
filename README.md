@@ -43,13 +43,15 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   `RUNBOOK_SPACE_KEY`.
 - the pages in one Confluence space whose title contains "Runbook"
 - once classified as major, the **Evidence registry** (KVS key `evidence:{issueKey}`):
-  **Collect evidence** snapshots the incident (summary + description), each comment,
+  **Collect evidence** snapshots the incident (summary + description), each comment (except
+  the app's own approval and submission comments, `src/domain/auditComments.ts`),
   each linked issue (key, summary, status, description), and the Confluence pages in
   `RUNBOOK_SPACE_KEY` relevant to the incident (title, URL, page body read with
   `GET /wiki/api/v2/pages/{id}?body-format=atlas_doc_format` and converted to plain text; the
   search excerpt is used, with a warning, when the body cannot be read). Each item gets an
   id (E1, E2...), a 1,500-character excerpt (expandable in the panel) and a SHA-256
-  `contentHash` of `title + "\n" + excerpt`. **Refresh evidence** overwrites the snapshot.
+  `contentHash` of `title + "\n" + excerpt`. **Refresh evidence** overwrites the snapshot. The
+  panel only shows the stored snapshot; it never re-reads the comments on load.
   Sources the user cannot read are listed as warnings and the rest is still stored; a
   collection that yields nothing never overwrites an earlier snapshot.
   - Confluence relevance: up to 5 keywords are extracted from the incident summary and

@@ -59,6 +59,7 @@ import { reportingCalendarConfig } from '../config';
 import { caseDeadlines, checkSubmission, deadlineFor, draftKind, firstSubmission, submissionFor } from '../domain/submission';
 import { formatDualIso, resolveTimeZone, TIME_ZONE_ENV } from '../domain/time';
 import { versionLabel, type ReportVersion } from '../domain/reportFields';
+import { approvalCommentText, submissionCommentText } from '../domain/auditComments';
 import {
   DEMO_CLASSIFICATION,
   demoPages,
@@ -690,9 +691,13 @@ resolver.define('approveReport', async ({ payload, context }): Promise<ApproveRe
     await putReportVersion(issueKey, approved);
 
     const name = (await fetchDisplayName(approverId!)) ?? approverId!;
-    const text =
-      `DORA ${versionLabel(approved, await getVersionKinds(issueKey, regulatoryCase))} (version id ${approved.versionId}) approved by ${name} at ` +
-      `${formatDualIso(approved.approvedAt, entityTimeZone())}. SHA-256: ${approved.hash}`;
+    const text = approvalCommentText({
+      label: versionLabel(approved, await getVersionKinds(issueKey, regulatoryCase)),
+      versionId: approved.versionId,
+      name,
+      at: formatDualIso(approved.approvedAt, entityTimeZone()),
+      hash: approved.hash,
+    });
     const comment = await addIssueComment(issueKey, text).catch((e: unknown) => ({
       ok: false as const,
       error: e instanceof Error ? e.message : String(e),
@@ -776,10 +781,14 @@ resolver.define('submitReport', async ({ payload, context }): Promise<SubmitResu
     const updated = written.value;
 
     const name = (await fetchDisplayName(submission.submittedBy)) ?? submission.submittedBy;
-    const text =
-      `DORA ${versionLabel(version, await getVersionKinds(issueKey, updated))} (version id ${submission.versionId}) submitted to the regulator by ${name} at ` +
-      `${formatDualIso(submission.submittedAt, entityTimeZone())}. Reference: ${submission.regulatorReference}. ` +
-      `Submission hash: ${submission.submissionHash}`;
+    const text = submissionCommentText({
+      label: versionLabel(version, await getVersionKinds(issueKey, updated)),
+      versionId: submission.versionId,
+      name,
+      at: formatDualIso(submission.submittedAt, entityTimeZone()),
+      regulatorReference: submission.regulatorReference,
+      submissionHash: submission.submissionHash,
+    });
     const comment = await addIssueComment(issueKey, text).catch((e: unknown) => ({
       ok: false as const,
       error: e instanceof Error ? e.message : String(e),

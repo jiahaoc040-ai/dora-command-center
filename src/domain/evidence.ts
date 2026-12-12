@@ -11,6 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import { adfToText } from './adf';
+import { isAuditComment } from './auditComments';
 import { parseJiraDateTime } from './jiraDate';
 import { DEFAULT_TIME_ZONE, formatDualTime } from './time';
 import { isPinnedTitle, isTemplateTitle } from './keywords';
@@ -335,12 +336,14 @@ export function buildEvidence(
     warnings.push({ source: 'jira-issue', message: raw.issue.error });
   }
 
-  // 2. Comments, oldest first, one evidence item each
+  // 2. Comments, oldest first, one evidence item each (not the app's audit comments)
   if (raw.comments.ok) {
     const page = raw.comments.value;
     const comments = [...page.comments].sort((a, b) => (a.created ?? '').localeCompare(b.created ?? ''));
     for (const c of comments) {
       const text = adfToText(c.body);
+      // The app's own approval / submission records are not incident evidence.
+      if (isAuditComment(text)) continue;
       drafts.push({
         source: 'jira-comment',
         ref: c.id,

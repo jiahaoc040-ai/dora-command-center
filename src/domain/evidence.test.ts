@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { adfToText } from './adf';
+import { approvalCommentText, isAuditComment, submissionCommentText } from './auditComments';
+import { demoComments, demoTimeline } from './demoScenario';
 import {
   buildEvidence,
   cleanSearchExcerpt,
@@ -604,5 +606,57 @@ describe('Jira status category (statusCategory.key, language-independent)', () =
     expect(isEvidenceRecord(JSON.parse(JSON.stringify({ ...old, items: build(localised()).items })))).toBe(true);
     const bad = { ...old, items: [{ ...old.items[0], statusCategory: { key: 'finished' } }] };
     expect(isEvidenceRecord(bad)).toBe(false);
+  });
+});
+
+describe("the app's own audit comments are not evidence", () => {
+  const approval = approvalCommentText({
+    label: 'Initial notification v1',
+    versionId: 'v1',
+    name: 'Muse Approver',
+    at: '2026-12-12 12:58 UTC (13:58 CET)',
+    hash: 'a'.repeat(64),
+  });
+  const submission = submissionCommentText({
+    label: 'Initial notification v1',
+    versionId: 'v1',
+    name: 'Muse Approver',
+    at: '2026-12-12 13:02 UTC (14:02 CET)',
+    regulatorReference: 'BAFIN-2026-0001',
+    submissionHash: 'b'.repeat(64),
+  });
+
+  it('recognises the approval and submission comments as the resolvers post them', () => {
+    expect(isAuditComment(approval)).toBe(true);
+    expect(isAuditComment(submission)).toBe(true);
+  });
+
+  it('keeps incident comments, including the demo timeline and comments that mention approval', () => {
+    for (const text of demoComments(demoTimeline(new Date('2026-12-11T12:00:00Z')))) {
+      expect(isAuditComment(text)).toBe(false);
+    }
+    expect(isAuditComment('Paging the payments on-call.')).toBe(false);
+    expect(isAuditComment('DORA initial notification approved by Muse, submitting now.')).toBe(false);
+    expect(isAuditComment(`FYI: ${approval}`)).toBe(false);
+  });
+
+  it('buildEvidence skips them; ids stay sequential and the other hashes are unchanged', () => {
+    const before = build(allOk()).items;
+    const raw = allOk();
+    raw.comments = {
+      ok: true,
+      value: {
+        ...comments,
+        total: 4,
+        comments: [
+          ...comments.comments,
+          { id: '20003', author: { displayName: 'Muse Approver' }, body: adf(approval), created: '2026-12-12T12:58:00.000+0000' },
+          { id: '20004', author: { displayName: 'Muse Approver' }, body: adf(submission), created: '2026-12-12T13:02:00.000+0000' },
+        ],
+      },
+    };
+    const after = build(raw).items;
+    expect(after.map((e) => [e.id, e.ref, e.contentHash])).toEqual(before.map((e) => [e.id, e.ref, e.contentHash]));
+    expect(after.some((e) => /approved by|submitted to the regulator/.test(e.excerpt))).toBe(false);
   });
 });
