@@ -19,7 +19,6 @@ import ForgeReconciler, {
   SectionMessage,
   Spinner,
   Stack,
-  Strong,
   Text,
   TextArea,
   Textfield,
@@ -190,6 +189,12 @@ const useFmt = () => (t: Date | string | undefined | null) => {
 };
 
 const pluralize = (n: number, singular: string, plural: string): string => (n === 1 ? singular : plural);
+
+const Bold = ({ children }: { children: React.ReactNode }) => (
+  <Text as="span" weight="bold">
+    {children}
+  </Text>
+);
 /** Display name, falling back to the accountId when the user API could not resolve it. */
 const useName = () => {
   const { people } = useContext(Display);
@@ -257,10 +262,10 @@ const DeadlineRow = ({
   const state = deadlineState(deadline, now, approvedAt, submittedAt);
   const name = labelHint ? (
     <Tooltip content={labelHint}>
-      <Strong>{label}</Strong>
+      <Bold>{label}</Bold>
     </Tooltip>
   ) : (
-    <Strong>{label}</Strong>
+    <Bold>{label}</Bold>
   );
   const submittedClock =
     submittedAt instanceof Date ? `${submittedAt.toISOString().slice(11, 16)} UTC` : null;
@@ -657,7 +662,7 @@ const RegulatoryCaseSection = ({
           </Text>
           <Text>
             Classified as major at {fmt(regulatoryCase.classifiedMajorAt)} by{' '}
-            <Strong>{name(regulatoryCase.classification.decidedBy)}</Strong> (recorded{' '}
+            <Bold>{name(regulatoryCase.classification.decidedBy)}</Bold> (recorded{' '}
             {fmt(regulatoryCase.classification.decidedAt)}).
           </Text>
           <Text>
@@ -987,9 +992,9 @@ const NotAssessedField = ({
   factOnly: boolean;
 }) => (
   <Stack space="space.050">
-    <Strong>
+    <Bold>
       {annex} {label}
-    </Strong>
+    </Bold>
     <FieldStatusBadge status="not-assessed" />
     <Text>{NOT_IN_MVP_TEXT}</Text>
     {factOnly ? <FactOnlyNote /> : null}
@@ -1042,9 +1047,9 @@ const ReportBody = ({
       if (field.status === 'not-applicable') {
         return (
           <Stack key={key} space="space.050">
-            <Strong>
+            <Bold>
               {annex} {label}
-            </Strong>
+            </Bold>
             <FieldStatusBadge status="not-applicable" />
             <Text color="color.text.subtlest">{NOT_APPLICABLE_TEXT}</Text>
           </Stack>
@@ -1070,9 +1075,9 @@ const ReportBody = ({
           : fieldValueText(key, valueWithSpecification(field) as ReportField<unknown>['value'], fmt);
       return (
         <Stack key={key} space="space.050">
-          <Strong>
+          <Bold>
             {annex} {label}
-          </Strong>
+          </Bold>
           <FieldStatusBadge status={field.status} />
           {field.status !== 'unknown' &&
           TIME_FIELD_KEYS.has(key) &&
@@ -1311,11 +1316,11 @@ const Certificate = ({
       <Heading size="small">Certificate: {label(report)}</Heading>
       <Text color="color.text.subtle">internal id {report.versionId}</Text>
       <Text>
-        Approved by <Strong>{name(report.approvedBy)}</Strong> at {fmt(report.approvedAt)}
+        Approved by <Bold>{name(report.approvedBy)}</Bold> at {fmt(report.approvedAt)}
       </Text>
       {report.lateSubmissionReason ? (
         <Text>
-          <Strong>Late submission.</Strong> Reason: {report.lateSubmissionReason}
+          <Bold>Late submission.</Bold> Reason: {report.lateSubmissionReason}
         </Text>
       ) : null}
       <Text>SHA-256 (select to copy):</Text>
@@ -1599,9 +1604,9 @@ const ReportSection = ({
       {report ? (
         <Stack space="space.150">
           <Inline space="space.100" alignBlock="center">
-            <Strong>
+            <Bold>
               {label(report)}
-            </Strong>
+            </Bold>
             {reportStatus ? <VersionStatus status={reportStatus} /> : null}
           </Inline>
           <Text>
@@ -1678,7 +1683,7 @@ const LongValue = ({ title, text }: { title: string; text: string }) => {
   const p = preview(text);
   return (
     <Stack space="space.025">
-      <Strong>{title}</Strong>
+      <Bold>{title}</Bold>
       <Text>{full ? text : p.text}</Text>
       {p.truncated ? (
         <Button appearance="subtle" spacing="compact" onClick={() => setFull(!full)}>
@@ -1718,7 +1723,7 @@ const CompareSelect = ({
   const options = ids.map((id) => ({ label: labelOf(id), value: id }));
   return (
     <Inline space="space.100" alignBlock="center">
-      <Strong>Compare</Strong>
+      <Bold>Compare</Bold>
       <Select
         id="compare-from"
         options={options}
@@ -1765,9 +1770,9 @@ const VersionCompare = ({ versions }: { versions: ReportVersion[] }) => {
       {changes.length === 0 ? <Text>No field changes</Text> : null}
       {changes.map((c) => (
         <Stack key={c.key} space="space.025">
-          <Strong>
+          <Bold>
             {c.annex} {c.label}
-          </Strong>
+          </Bold>
           {c.value ? <ValueChange from={valueText(c.key, c.value.from)} to={valueText(c.key, c.value.to)} /> : null}
           {c.status ? (
             <Inline space="space.050" alignBlock="center">
@@ -1848,7 +1853,7 @@ const VersionHistory = ({
             return (
             <Stack key={v.versionId} space="space.025">
               <Inline space="space.100" alignBlock="center" shouldWrap>
-                <Strong>{historyLabel(v)}</Strong>
+                <Bold>{historyLabel(v)}</Bold>
                 <Text color="color.text.subtle">internal id {v.versionId}</Text>
                 <VersionStatus
                   status={
