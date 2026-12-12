@@ -732,11 +732,7 @@ const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
           {SOURCE_LABEL[e.source].text}
         </Lozenge>
         {e.source === 'jira-comment' ? (
-          <Inline space="space.050" alignBlock="center" shouldWrap>
-            <Text>Comment ·</Text>
-            {postedAt ? <Timestamp value={postedAt} timeOnly /> : null}
-            {sentence ? <Text>— {sentence}</Text> : null}
-          </Inline>
+          <Text>Comment{sentence ? ` — ${sentence}` : ''}</Text>
         ) : shownTitle !== title && title ? (
           <Tooltip content={title}>
             <Text>{shownTitle}</Text>
@@ -756,8 +752,15 @@ const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
         {statusLabel ? (
           <Text color="color.text.subtle">{statusLabel}</Text>
         ) : null}
-        <Text color="color.text.subtle">{e.contentHash.slice(0, 8)}</Text>
-        {when ? <Timestamp value={when} color="color.text.subtle" /> : null}
+        <Text color="color.text.subtle">hash {e.contentHash.slice(0, 8)}</Text>
+        {e.source === 'jira-comment' && postedAt ? (
+          <Inline space="space.050" alignBlock="center">
+            <Text color="color.text.subtle">posted</Text>
+            <Timestamp value={postedAt} timeOnly color="color.text.subtle" />
+          </Inline>
+        ) : when ? (
+          <Timestamp value={when} color="color.text.subtle" />
+        ) : null}
       </Inline>
       {open && e.excerpt ? <Text>{e.excerpt}</Text> : null}
     </Stack>
