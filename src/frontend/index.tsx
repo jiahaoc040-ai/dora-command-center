@@ -730,53 +730,53 @@ const EvidenceRow = ({ evidence: e }: { evidence: Evidence }) => {
   const title = e.source === 'jira-comment' ? null : e.title;
   const shownTitle = title ? shorten(title) : null;
   return (
-    <Stack space="space.050">
-      <Inline space="space.100" alignBlock="center" shouldWrap>
-        <Button
-          appearance="subtle"
-          spacing="compact"
-          onClick={() => {
-            if (canToggle) setOpen((v) => !v);
-          }}
-        >
-          {e.id}
-        </Button>
-        <Lozenge appearance={SOURCE_LABEL[e.source].appearance} maxWidth={400}>
-          {SOURCE_LABEL[e.source].text}
-        </Lozenge>
-        {e.source === 'jira-comment' ? (
-          <Text>Comment{sentence ? ` — ${sentence}` : ''}</Text>
-        ) : shownTitle !== title && title ? (
-          <Tooltip content={title}>
+    <Inline space="space.100" alignBlock="start" shouldWrap>
+      <Button
+        appearance="subtle"
+        spacing="compact"
+        onClick={() => {
+          if (canToggle) setOpen((v) => !v);
+        }}
+      >
+        {e.id}
+      </Button>
+      <Lozenge appearance={SOURCE_LABEL[e.source].appearance} maxWidth={400}>
+        {SOURCE_LABEL[e.source].text}
+      </Lozenge>
+      <Stack space="space.050">
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          {e.source === 'jira-comment' ? (
+            <Text>Comment{sentence ? ` — ${sentence}` : ''}</Text>
+          ) : shownTitle !== title && title ? (
+            <Tooltip content={title}>
+              <Text>{shownTitle}</Text>
+            </Tooltip>
+          ) : (
             <Text>{shownTitle}</Text>
-          </Tooltip>
-        ) : (
-          <Text>{shownTitle}</Text>
-        )}
-        {e.url ? (
-          <Tooltip content="Open source">
-            <Link href={e.url} openNewTab>
-              <Icon glyph="shortcut" label="Open source" size="small" />
-            </Link>
-          </Tooltip>
-        ) : null}
-      </Inline>
-      <Inline space="space.100" alignBlock="center" shouldWrap>
-        {statusLabel ? (
-          <Text color="color.text.subtle">{statusLabel}</Text>
-        ) : null}
-        <Text color="color.text.subtle">hash {e.contentHash.slice(0, 8)}</Text>
-        {e.source === 'jira-comment' && postedAt ? (
-          <Inline space="space.050" alignBlock="center">
-            <Text color="color.text.subtle">posted</Text>
-            <Timestamp value={postedAt} timeOnly color="color.text.subtle" />
-          </Inline>
-        ) : when ? (
-          <Timestamp value={when} color="color.text.subtle" />
-        ) : null}
-      </Inline>
-      {open && e.excerpt ? <Text>{e.excerpt}</Text> : null}
-    </Stack>
+          )}
+          {e.url ? (
+            <Tooltip content="Open source">
+              <Link href={e.url} openNewTab>
+                <Icon glyph="shortcut" label="Open source" size="small" />
+              </Link>
+            </Tooltip>
+          ) : null}
+        </Inline>
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          {statusLabel ? <Text color="color.text.subtle">{statusLabel}</Text> : null}
+          <Text color="color.text.subtle">hash {e.contentHash.slice(0, 8)}</Text>
+          {e.source === 'jira-comment' && postedAt ? (
+            <Inline space="space.050" alignBlock="center">
+              <Text color="color.text.subtle">posted</Text>
+              <Timestamp value={postedAt} timeOnly color="color.text.subtle" />
+            </Inline>
+          ) : when ? (
+            <Timestamp value={when} color="color.text.subtle" />
+          ) : null}
+        </Inline>
+        {open && e.excerpt ? <Text>{e.excerpt}</Text> : null}
+      </Stack>
+    </Inline>
   );
 };
 
@@ -827,22 +827,28 @@ const EvidenceSection = ({
 
       {evidence === null ? (
         <Stack space="space.100">
-          <Heading size="small">Evidence</Heading>
-          <Text>No evidence has been collected for this incident yet.</Text>
           <Inline space="space.100" alignBlock="center">
+            <Heading size="small">Evidence (not collected yet)</Heading>
             <Button appearance="primary" isDisabled={busy} onClick={collect}>
               Collect evidence
             </Button>
             {busy ? <Spinner size="small" label="Collecting evidence" /> : null}
           </Inline>
+          <Text>No evidence has been collected for this incident yet.</Text>
         </Stack>
       ) : (
         <Stack space="space.100">
           <Inline space="space.100" alignBlock="center">
-            <Heading size="small">Evidence ({evidence.items.length} items)</Heading>
+            <Heading size="small">
+              Evidence ({evidence.items.length} {evidence.items.length === 1 ? 'item' : 'items'})
+            </Heading>
             <Button appearance="default" onClick={() => setExpanded((v) => !v)}>
               {expanded ? 'Hide' : 'Show'}
             </Button>
+            <Button isDisabled={busy} onClick={collect}>
+              Refresh evidence
+            </Button>
+            {busy ? <Spinner size="small" label="Refreshing evidence" /> : null}
           </Inline>
           <Text>
             Collected at {fmt(evidence.collectedAt)}
@@ -869,13 +875,6 @@ const EvidenceSection = ({
               {evidence.items.map((e) => (
                 <EvidenceRow key={e.id} evidence={e} />
               ))}
-
-              <Inline space="space.100" alignBlock="center">
-                <Button isDisabled={busy} onClick={collect}>
-                  Refresh evidence
-                </Button>
-                {busy ? <Spinner size="small" label="Refreshing evidence" /> : null}
-              </Inline>
             </Stack>
           ) : null}
         </Stack>
