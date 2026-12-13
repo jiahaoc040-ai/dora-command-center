@@ -18,17 +18,10 @@ export interface IncidentInfo {
   priority: string | null;
 }
 
-export interface RunbookLink {
-  id: string;
-  title: string;
-  url: string;
-}
-
 export interface PanelData {
   incident: Section<IncidentInfo>;
   /** null when no regulatory case has been opened for the issue yet. */
   regulatoryCase: Section<RegulatoryCase | null>;
-  runbooks: Section<RunbookLink[]>;
   /** null when evidence has not been collected for the issue yet. */
   evidence: Section<EvidenceRecord | null>;
   /** Latest regulatory report version, null when none has been drafted. */

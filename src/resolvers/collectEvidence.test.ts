@@ -258,6 +258,51 @@ describe('collectEvidence resolver', () => {
   });
 });
 
+describe('no Confluence space configured', () => {
+  const NOTE = 'No Confluence space is configured for this incident; Confluence pages were not collected.';
+
+  it('no space on the case and RUNBOOK_SPACE_KEY unset: no Confluence request, one neutral warning, Jira evidence kept', async () => {
+    delete process.env.RUNBOOK_SPACE_KEY;
+    store.set('case:NBOPS-1', classifiedCase);
+    const r = await collect();
+    expect(r.ok).toBe(true);
+    expect(requested.filter((u) => u.startsWith('/wiki/'))).toEqual([]);
+    expect(r.value!.items.map((e) => `${e.id}:${e.source}`)).toEqual(['E1:jira-issue', 'E2:jira-comment', 'E3:jira-linked-issue']);
+    expect(r.value!.warnings).toEqual([{ source: 'confluence-page', message: NOTE }]);
+    expect(JSON.stringify(r.value!.warnings)).not.toMatch(/forge|RUNBOOK_SPACE_KEY/);
+  });
+
+  it('a space stored on the case is used without RUNBOOK_SPACE_KEY, as before', async () => {
+    delete process.env.RUNBOOK_SPACE_KEY;
+    store.set('case:NBOPS-1', { ...classifiedCase, runbookSpaceKey: 'PAYENG' });
+    const r = await collect();
+    expect(requested).toContain('/wiki/api/v2/spaces?keys=PAYENG&limit=1');
+    expect(r.value!.items.map((e) => e.source)).toContain('confluence-page');
+    expect(r.value!.warnings).toEqual([]);
+  });
+
+  it('RUNBOOK_SPACE_KEY set: unchanged, including an invalid key reported as before', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    expect((await collect()).value!.warnings).toEqual([]);
+    process.env.RUNBOOK_SPACE_KEY = 'BAD KEY';
+    requested.length = 0;
+    const r = await collect();
+    expect(requested.filter((u) => u.startsWith('/wiki/'))).toEqual([]);
+    expect(r.value!.warnings).toEqual([
+      { source: 'confluence-page', message: 'Could not look up the space homepage, so it is not excluded: RUNBOOK_SPACE_KEY "BAD KEY" is not a valid space key' },
+      { source: 'confluence-page', message: 'RUNBOOK_SPACE_KEY "BAD KEY" is not a valid space key' },
+    ]);
+  });
+
+  it('getPanelData makes no Confluence request and returns no runbooks', async () => {
+    store.set('case:NBOPS-1', classifiedCase);
+    responses['/rest/api/3/issue/NBOPS-1'] = [200, { key: 'NBOPS-1', fields: { summary: 's', created: '2026-12-12T08:00:00.000+0000' } }];
+    const data = (await definitions.get('getPanelData')!({ context })) as Record<string, unknown>;
+    expect(requested.filter((u) => u.startsWith('/wiki/'))).toEqual([]);
+    expect(data).not.toHaveProperty('runbooks');
+  });
+});
+
 describe('confluence page bodies', () => {
   it('uses the full page body as the excerpt', async () => {
     store.set('case:NBOPS-1', classifiedCase);

@@ -14,7 +14,6 @@ import type {
   HistoryResult,
   SubmitResult,
   IncidentInfo,
-  RunbookLink,
 } from '../shared/types';
 import {
   buildEvidence,
@@ -99,6 +98,9 @@ import {
 /** Confluence space key that holds runbooks. Set with: forge variables set RUNBOOK_SPACE_KEY PAYENG */
 const SPACE_KEY_ENV = 'RUNBOOK_SPACE_KEY';
 
+/** Evidence warning when neither the case nor RUNBOOK_SPACE_KEY names a Confluence space. */
+export const NO_CONFLUENCE_SPACE = 'No Confluence space is configured for this incident; Confluence pages were not collected.';
+
 const resolver = new Resolver();
 
 async function failure(res: APIResponse, what: string): Promise<{ ok: false; error: string }> {
@@ -151,44 +153,6 @@ function runbookSpaceKey(caseSpaceKey?: string): Section<string> {
   }
   return { ok: true, value: spaceKey };
 }
-
-async function getRunbooks(caseSpaceKey?: string): Promise<Section<RunbookLink[]>> {
-  const key = runbookSpaceKey(caseSpaceKey);
-  if (!key.ok) return key;
-  const spaceKey = key.value;
-
-  // v2 GET /pages?title= filters by title but the docs do not promise "contains",
-  // so use CQL's CONTAINS operator (~). Scope: search:confluence.
-  const cql = `space = "${spaceKey}" AND type = page AND title ~ "Runbook" ORDER BY title`;
-  const res = await api
-    .asUser()
-    .requestConfluence(route`/wiki/rest/api/search?cql=${cql}&limit=${25}`, {
-      headers: { Accept: 'application/json' },
-    });
-  if (!res.ok) return failure(res, 'Confluence search');
-
-  const body = (await res.json()) as {
-    results: Array<{
-      title?: string;
-      url?: string;
-      content?: { id: string; title: string; _links?: { webui?: string } };
-    }>;
-    _links?: { base?: string };
-  };
-  const base = body._links?.base ?? '';
-
-  return {
-    ok: true,
-    value: body.results
-      .filter((r) => r.content)
-      .map((r) => ({
-        id: r.content!.id,
-        title: r.content!.title,
-        url: base + (r.content!._links?.webui ?? r.url ?? ''),
-      })),
-  };
-}
-
 
 // ---------------------------------------------------------------------------
 // Evidence Registry: fetch only. What becomes evidence is decided in
@@ -343,7 +307,6 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
     return {
       incident: { ok: false, error },
       regulatoryCase: { ok: false, error },
-      runbooks: { ok: false, error },
       evidence: { ok: false, error },
       report: { ok: false, error },
       approvedReport: { ok: false, error },
@@ -354,13 +317,9 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
     };
   }
   // Independent sections: one failure must not hide the others.
-  const casePromise = getRegulatoryCase(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) }));
-  const [incident, regulatoryCase, runbooks, evidence] = await Promise.all([
+  const [incident, regulatoryCase, evidence] = await Promise.all([
     getIncident(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
-    casePromise,
-    casePromise
-      .then((c) => getRunbooks(c.ok ? c.value?.runbookSpaceKey : undefined))
-      .catch((e: unknown) => ({ ok: false as const, error: String(e) })),
+    getRegulatoryCase(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
     getEvidence(issueKey).catch((e: unknown) => ({ ok: false as const, error: String(e) })),
   ]);
   const unavailable = { ok: false as const, error: 'Regulatory case unavailable' };
@@ -386,7 +345,6 @@ resolver.define('getPanelData', async ({ context }): Promise<PanelData> => {
   return {
     incident,
     regulatoryCase,
-    runbooks,
     evidence,
     report,
     approvedReport,
@@ -538,11 +496,15 @@ async function collectEvidenceFor(issueKey: string, collectedBy: string): Promis
     }
     const spaceKey = existingCase.value?.runbookSpaceKey;
 
+    // No space on the case and RUNBOOK_SPACE_KEY not set (e.g. a fresh install, or the
+    // demo without a space): no Confluence requests, one neutral warning.
+    const hasSpace = Boolean(spaceKey || process.env[SPACE_KEY_ENV]);
+
     // Round 1: independent sources in parallel.
     const [issue, comments, spaceHomepageId] = await Promise.all([
       fetchEvidenceIssue(issueKey),
       fetchComments(issueKey),
-      fetchSpaceHomepageId(spaceKey),
+      hasSpace ? fetchSpaceHomepageId(spaceKey) : Promise.resolve(undefined),
     ]);
 
     // Round 2: linked issues (descriptions are not embedded in issuelinks) and
@@ -558,11 +520,13 @@ async function collectEvidenceFor(issueKey: string, collectedBy: string): Promis
           .slice(0, LINKED_ISSUE_LIMIT)
           .map(async (t): Promise<LinkedIssueFetch> => ({ key: t.key, detail: await fetchLinkedIssue(t.key) })),
       ),
-      fetchConfluencePages(keywords, spaceKey),
+      hasSpace
+        ? fetchConfluencePages(keywords, spaceKey)
+        : Promise.resolve<Section<ConfluenceSearchResponse>>({ ok: false, error: NO_CONFLUENCE_SPACE }),
     ]);
 
     // Round 3: bodies of the pages that will be kept (search excerpts are ~50 characters).
-    const homepageId = spaceHomepageId.ok ? spaceHomepageId.value : null;
+    const homepageId = spaceHomepageId?.ok ? spaceHomepageId.value : null;
     const selected = confluence.ok ? selectRelevantPages(confluence.value.results, homepageId) : [];
     const bodies = await Promise.all(selected.map((r) => fetchPageBody(r.content!.id)));
     const pageBodies = Object.fromEntries(selected.map((r, i) => [r.content!.id, bodies[i]]));

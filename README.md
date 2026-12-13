@@ -41,14 +41,15 @@ A Forge app (UI Kit, TypeScript) with one `jira:issuePanel`, its resolver, and a
   the project, the panel links to it instead; if Jira answers 404 for it (deleted), the demo can be
   loaded again. The chosen space is stored on the case (`runbookSpaceKey`) and wins over
   `RUNBOOK_SPACE_KEY`.
-- the pages in one Confluence space whose title contains "Runbook"
 - once classified as major, the **Evidence registry** (KVS key `evidence:{issueKey}`):
   **Collect evidence** snapshots the incident (summary + description), each comment (except
   the app's own approval and submission comments, `src/domain/auditComments.ts`),
   each linked issue (key, summary, status, description), and the Confluence pages in
   `RUNBOOK_SPACE_KEY` relevant to the incident (title, URL, page body read with
   `GET /wiki/api/v2/pages/{id}?body-format=atlas_doc_format` and converted to plain text; the
-  search excerpt is used, with a warning, when the body cannot be read). Each item gets an
+  search excerpt is used, with a warning, when the body cannot be read). When neither the case
+  nor `RUNBOOK_SPACE_KEY` names a space, Confluence is not queried and the only warning is "No
+  Confluence space is configured for this incident; Confluence pages were not collected." Each item gets an
   id (E1, E2...), a 1,500-character excerpt (expandable in the panel) and a SHA-256
   `contentHash` of `title + "\n" + excerpt`. **Refresh evidence** overwrites the snapshot. The
   panel only shows the stored snapshot; it never re-reads the comments on load.
