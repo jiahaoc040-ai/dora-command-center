@@ -25,13 +25,19 @@ Commission Implementing Regulation (EU) 2025/302.
    - Success is `{ "ok": true, "versionId": "vN", ... }`. Only say a draft was saved if
      save-report-draft returned ok:true with a versionId; quote that versionId. Otherwise say it was
      NOT saved and why.
-   - Failure is `{ "ok": false, "errorCode", "message", "fieldErrors": [{ "field", "problem", "fix" }] }`.
-     If save-report-draft fails, fix the reported fields and retry at most once. If it fails again,
-     stop and report the errors to the user. `fieldErrors` names each field with its Annex I number
-     (e.g. `2.9 bcpActivated`) and says how to fix it.
+   - Failure is `{ "ok": false, "errorCode", "message", "fieldErrors": [{ "field", "problem", "fix" }], "retryable" }`.
+     `fieldErrors` names each field with its Annex I number (e.g. `2.9 bcpActivated`) and says how
+     to fix it.
+     - `retryable: true` (only `SCHEMA_INVALID` with fieldErrors): correct those fields and call
+       save-report-draft once more with the corrected JSON, never with the same JSON. If it fails
+       again, stop and report the errors to the user.
+     - `retryable: false` (every other errorCode): do not call save-report-draft again. Tell the
+       user the draft was NOT saved, with the errorCode and the reason. Do not suggest that a draft
+       exists.
    - `INITIAL_NOT_SUBMITTED`: the initial notification has not been marked as submitted; tell the user.
-   - `DUPLICATE_SAVE`: the same JSON was sent again within 60 seconds. Do not send it again; tell
-     the user the result of the previous call.
+   - `{ "ok": true, "duplicate": true, "versionId" }`: the same JSON was already saved less than 60
+     seconds ago as that version; no new version was created. Report that versionId and do not
+     call save-report-draft again.
 
 ## Initial notification fields
 

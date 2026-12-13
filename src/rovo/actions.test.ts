@@ -396,7 +396,9 @@ describe('save-report-draft: response shape', () => {
     expect(r).toEqual({
       ok: false,
       errorCode: 'SCHEMA_INVALID',
-      message: 'Draft NOT saved. Fix: 2.10 otherInformation: cannot be inferred without a note. Do not claim the draft was saved.',
+      message:
+        'Draft NOT saved. Fix: 2.10 otherInformation: cannot be inferred without a note. Correct these fields and send the corrected JSON once; do not send it again unchanged. Do not claim the draft was saved.',
+      retryable: true,
       fieldErrors: [
         {
           field: '2.10 otherInformation',
@@ -426,8 +428,10 @@ describe('save-report-draft: response shape', () => {
     expect(await saveReportDraft(inContext({ reportJson: example }), fnContext('acc-9'))).toEqual({
       ok: false,
       errorCode: 'CASE_NOT_CLASSIFIED',
-      message: 'Draft NOT saved. The case for NBOPS-1 is not classified as major yet. Do not claim the draft was saved.',
+      message:
+        'Draft NOT saved. The case for NBOPS-1 is not classified as major yet. Do not call save-report-draft again; tell the user why. Do not claim the draft was saved.',
       fieldErrors: [],
+      retryable: false,
     });
     const unknownUser = (await saveReportDraft(inContext({ reportJson: example }), undefined)) as { message: string; fieldErrors: unknown[] };
     expect(unknownUser.message).toMatch(/^Draft NOT saved\. .* Do not claim the draft was saved\.$/);
@@ -445,20 +449,19 @@ describe('save-report-draft: duplicate saves', () => {
   const save = (reportJson: string, account = 'acc-9') => saveReportDraft(inContext({ reportJson }), fnContext(account));
   const versionIds = () => (store.get('case:NBOPS-1') as { reportVersionIds?: string[] }).reportVersionIds ?? [];
 
-  it('the same content from the same user within 60 s is rejected from the second call on', async () => {
+  it('the same content from the same user within 60 s of a successful save returns that save, no new version', async () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T09:00:00Z'), toFake: ['Date'] });
     try {
       expect(await save(example)).toMatchObject({ ok: true, versionId: 'v1' });
       vi.setSystemTime(new Date('2026-12-12T09:00:30Z'));
       for (let i = 0; i < 3; i++) {
-        const r = (await save(example)) as { errorCode: string; message: string; fieldErrors: unknown[] };
-        expect(r.errorCode).toBe('DUPLICATE_SAVE');
-        expect(r.message).toMatch(/^Draft NOT saved\. Duplicate save rejected/);
-        expect(r.fieldErrors).toEqual([]);
+        const r = (await save(example)) as Record<string, unknown>;
+        expect(r).toMatchObject({ ok: true, duplicate: true, versionId: 'v1', issueKey: 'NBOPS-1', kind: 'initial' });
+        expect(r.message).toMatch(/^Draft v1 \(.*\) was already saved .* no new version was created\./);
       }
       // key order does not make it new content
       const reordered = JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(example)).reverse()));
-      expect(await save(reordered)).toMatchObject({ errorCode: 'DUPLICATE_SAVE' });
+      expect(await save(reordered)).toMatchObject({ ok: true, duplicate: true, versionId: 'v1' });
       expect(versionIds()).toEqual(['v1']);
       vi.setSystemTime(new Date('2026-12-12T09:01:00Z'));
       expect(await save(example)).toMatchObject({ ok: true, versionId: 'v2' });
@@ -467,19 +470,91 @@ describe('save-report-draft: duplicate saves', () => {
     }
   });
 
-  it('a failing draft sent again unchanged is rejected too; a changed one is validated', async () => {
+  it('a failed call is not recorded: the same draft sent again is validated again, never DUPLICATE', async () => {
     const d = JSON.parse(example);
     d.otherInformation = { value: 'Card scheme informed.', evidenceIds: ['E2'], status: 'inferred' };
-    expect(await save(JSON.stringify(d))).toMatchObject({ errorCode: 'SCHEMA_INVALID' });
-    expect(await save(JSON.stringify(d))).toMatchObject({ errorCode: 'DUPLICATE_SAVE' });
+    expect(await save(JSON.stringify(d))).toMatchObject({ errorCode: 'SCHEMA_INVALID', retryable: true });
+    expect(await save(JSON.stringify(d))).toMatchObject({ errorCode: 'SCHEMA_INVALID', retryable: true });
     d.otherInformation.note = 'E2 mentions a call with the card scheme.';
     expect(await save(JSON.stringify(d))).toMatchObject({ ok: true, versionId: 'v1' });
+  });
+
+  it('a platform failure is not recorded either: the same draft saves once storage is back', async () => {
+    kvsFails = true;
+    expect(await save(example)).toMatchObject({ ok: false, errorCode: 'INTERNAL_ERROR', retryable: false });
+    kvsFails = false;
+    expect(await save(example)).toMatchObject({ ok: true, versionId: 'v1' });
+  });
+
+  it('an old record without a versionId (written by a failed call before this fix) does not block', async () => {
+    store.set('lastsave:NBOPS-1:acc-9', { hash: 'anything', at: new Date().toISOString() });
+    expect(await save(example)).toMatchObject({ ok: true, versionId: 'v1' });
   });
 
   it('another user, or another kind input, is not a duplicate', async () => {
     expect(await save(example)).toMatchObject({ ok: true, versionId: 'v1' });
     expect(await save(example, 'acc-other')).toMatchObject({ ok: true, versionId: 'v2' });
     expect(await saveReportDraft(inContext({ reportJson: example, kind: 'initial' }), fnContext('acc-9'))).toMatchObject({ ok: true, versionId: 'v3' });
+  });
+});
+
+describe('save-report-draft: DD-2 regression (initial draft without "kind")', () => {
+  const noKind = () => {
+    const { kind: _kind, ...rest } = JSON.parse(example) as Record<string, unknown>;
+    return JSON.stringify(rest);
+  };
+
+  it('kind input "initial" and no "kind" in the JSON: saved as an initial notification', async () => {
+    const r = await saveReportDraft(inContext({ reportJson: noKind(), kind: 'initial' }), fnContext('acc-9'));
+    expect(r).toMatchObject({ ok: true, versionId: 'v1', kind: 'initial' });
+    expect((store.get('report:NBOPS-1:v1') as { body: { kind: string } }).body.kind).toBe('initial');
+  });
+
+  it('no kind anywhere: initial by default, saved', async () => {
+    expect(await saveReportDraft(inContext({ reportJson: noKind() }), fnContext('acc-9'))).toMatchObject({ ok: true, kind: 'initial' });
+  });
+
+  it('an invalid kind in the JSON without a kind input names the kind and how to fix it', async () => {
+    const d = JSON.parse(example);
+    d.kind = 'Initial';
+    const r = await saveReportDraft(inContext({ reportJson: JSON.stringify(d) }), fnContext('acc-9'));
+    expect(r).toMatchObject({
+      ok: false,
+      errorCode: 'SCHEMA_INVALID',
+      retryable: true,
+      fieldErrors: [{ field: 'kind', problem: 'the report\'s kind must be "initial" or "intermediate", not "Initial"' }],
+    });
+  });
+
+  it('the DD-2 sequence: four identical calls give one version and no DUPLICATE or failure', async () => {
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push(await saveReportDraft(inContext({ reportJson: noKind(), kind: 'initial' }), fnContext('acc-9')));
+    expect(results[0]).toMatchObject({ ok: true, versionId: 'v1' });
+    for (const r of results.slice(1)) expect(r).toMatchObject({ ok: true, duplicate: true, versionId: 'v1' });
+    expect((store.get('case:NBOPS-1') as { reportVersionIds: string[] }).reportVersionIds).toEqual(['v1']);
+  });
+});
+
+describe('save-report-draft: every failure is logged with its errorCode', () => {
+  it('logs CASE_NOT_CLASSIFIED and EVIDENCE_NOT_COLLECTED (not logged before) and SCHEMA_INVALID', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      store.set('case:NBOPS-1', { ...classifiedCase, classification: undefined, classifiedMajorAt: undefined });
+      await saveReportDraft(inContext({ reportJson: example }), fnContext('acc-9'));
+      store.set('case:NBOPS-1', classifiedCase);
+      store.delete('evidence:NBOPS-1');
+      await saveReportDraft(inContext({ reportJson: example }), fnContext('acc-9'));
+      store.set('evidence:NBOPS-1', evidence);
+      await saveReportDraft(inContext({ reportJson: example, kind: 'intermediatee' }), fnContext('acc-9'));
+      const lines = log.mock.calls.map((c) => String(c[0]));
+      expect(lines).toContain('save-report-draft: CASE_NOT_CLASSIFIED on NBOPS-1');
+      expect(lines).toContain('save-report-draft: EVIDENCE_NOT_COLLECTED on NBOPS-1');
+      expect(lines).toContain('save-report-draft: SCHEMA_INVALID on NBOPS-1: kind');
+    } finally {
+      log.mockRestore();
+      err.mockRestore();
+    }
   });
 });
 

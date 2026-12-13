@@ -354,14 +354,20 @@ transactions; the evidence only states transactions".
   are added to `missingInformation`. Saved under `report:{issueKey}:{versionId}` (v1, v2...) and
   appended to `case.reportVersionIds` in one KVS transaction.
 - Results: `{ ok: true, versionId: 'vN', ... }`, or for every failure
-  `{ ok: false, errorCode, message, fieldErrors: [{ field, problem, fix }] }` with a message such as
-  `Draft NOT saved. Fix: 2.9 bcpActivated: cannot be inferred without a note. Do not claim the draft
-  was saved.` (`fieldErrors` is empty when no field is at fault). Rovo turns the result into its
-  reply, so the outcome comes first.
-- Duplicate check: the same content (SHA-256 of the kind input and the canonical report JSON) from
-  the same user on the same issue within 60 seconds of their last call is refused with
-  `DUPLICATE_SAVE` ("Duplicate save rejected"), so a retry loop stops. KVS
-  `lastsave:{issueKey}:{accountId}` holds the last hash and time (TTL 1 hour).
+  `{ ok: false, errorCode, message, fieldErrors: [{ field, problem, fix }], retryable }` with a message such as
+  `Draft NOT saved. Fix: 2.9 bcpActivated: cannot be inferred without a note. Correct these fields
+  and send the corrected JSON once; do not send it again unchanged. Do not claim the draft was
+  saved.` (`fieldErrors` is empty when no field is at fault). Rovo turns the result into its
+  reply, so the outcome comes first. Only `SCHEMA_INVALID` with field errors is `retryable`; every
+  other failure says not to call the action again (`STORAGE_ERROR` / `INTERNAL_ERROR`: try again
+  later). Every failure is logged as `save-report-draft: {errorCode} on {issueKey}[: fields]`.
+- Kind: the `kind` input, else the report's own `kind`, else `initial`; a report JSON without
+  `kind` gets it (both kinds), and the two must agree when both are given.
+- Duplicate check: only successful saves are recorded (KVS `lastsave:{issueKey}:{accountId}`: hash
+  of the kind input and the canonical report JSON, time and versionId; TTL 1 hour). The same
+  content from the same user on the same issue within 60 seconds of that save returns
+  `{ ok: true, duplicate: true, versionId }` of that save and creates no new version. A failed
+  call is never recorded, so it never turns the next call into a duplicate.
 - The caller (`requestedBy`) is `GET /rest/api/3/myself` as the user, then the function
   context's `principal.accountId` / `accountId`; never the payload. Without one the action returns
   `USER_UNKNOWN`. Each call logs one line with the source used (`caller source=myself`).

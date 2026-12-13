@@ -157,21 +157,49 @@ describe('save-report-draft results', () => {
       { field: '2.6 geographicalSpread.value.0', problem: 'must be an ISO 3166-1 alpha-2 country code', fix: 'Use "DE".' },
     ]);
     expect(e.message).toBe(
-      'Draft NOT saved. Fix: 2.9 bcpActivated: cannot be inferred without a note; 2.6 geographicalSpread.value.0: must be an ISO 3166-1 alpha-2 country code. Do not claim the draft was saved.',
+      'Draft NOT saved. Fix: 2.9 bcpActivated: cannot be inferred without a note; 2.6 geographicalSpread.value.0: must be an ISO 3166-1 alpha-2 country code. Correct these fields and send the corrected JSON once; do not send it again unchanged. Do not claim the draft was saved.',
     );
+    expect(e.retryable).toBe(true);
     expect(saveError('CASE_NOT_OPEN', 'No case.')).toEqual({
       ok: false,
       errorCode: 'CASE_NOT_OPEN',
-      message: 'Draft NOT saved. No case. Do not claim the draft was saved.',
+      message: 'Draft NOT saved. No case. Do not call save-report-draft again; tell the user why. Do not claim the draft was saved.',
       fieldErrors: [],
+      retryable: false,
     });
   });
 
+  it('saveError: only SCHEMA_INVALID with field errors is retryable; platform errors say try later', () => {
+    const fe = [{ field: 'kind', problem: 'p', fix: 'f' }];
+    expect(saveError('SCHEMA_INVALID', 'no fields').retryable).toBe(false);
+    for (const code of ['NO_ISSUE', 'USER_UNKNOWN', 'FORBIDDEN', 'CASE_NOT_OPEN', 'CASE_NOT_CLASSIFIED', 'EVIDENCE_NOT_COLLECTED', 'INITIAL_NOT_SUBMITTED'] as const) {
+      const e = saveError(code, 'Reason.', code === 'CASE_NOT_OPEN' ? fe : []);
+      expect(e.retryable).toBe(false);
+      expect(e.message).toMatch(/Do not call save-report-draft again; tell the user why\. Do not claim the draft was saved\.$/);
+    }
+    for (const code of ['STORAGE_ERROR', 'INTERNAL_ERROR'] as const) {
+      const e = saveError(code, 'KVS unavailable');
+      expect(e.retryable).toBe(false);
+      expect(e.message).toBe('Draft NOT saved. KVS unavailable Do not call save-report-draft again; tell the user to try again later. Do not claim the draft was saved.');
+    }
+  });
+
+  it('no failure message suggests that a draft exists', () => {
+    for (const code of ['SCHEMA_INVALID', 'STORAGE_ERROR', 'INTERNAL_ERROR', 'CASE_NOT_OPEN'] as const) {
+      const m = saveError(code, 'Reason.', code === 'SCHEMA_INVALID' ? [{ field: 'kind', problem: 'p', fix: 'f' }] : []).message;
+      expect(m).not.toMatch(/previous call|existing draft|already saved|review the draft/i);
+    }
+  });
+
   it('isDuplicateSave: same hash within 60 s of the last call', () => {
-    const last = { hash: 'h1', at: '2026-12-12T09:00:00.000Z' };
+    const last = { hash: 'h1', at: '2026-12-12T09:00:00.000Z', versionId: 'v1' };
     expect(isDuplicateSave(last, 'h1', new Date('2026-12-12T09:00:59.999Z'))).toBe(true);
     expect(isDuplicateSave(last, 'h1', new Date('2026-12-12T09:01:00.000Z'))).toBe(false);
     expect(isDuplicateSave(last, 'h2', new Date('2026-12-12T09:00:10.000Z'))).toBe(false);
     expect(isDuplicateSave(null, 'h1', new Date('2026-12-12T09:00:10.000Z'))).toBe(false);
+  });
+
+  it('isDuplicateSave: a record without a saved version (old records, written before validation) never matches', () => {
+    expect(isDuplicateSave({ hash: 'h1', at: '2026-12-12T09:00:00.000Z' }, 'h1', new Date('2026-12-12T09:00:10.000Z'))).toBe(false);
   });
 });

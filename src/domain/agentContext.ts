@@ -61,7 +61,6 @@ export type ActionErrorCode =
   | 'EVIDENCE_NOT_COLLECTED'
   | 'INITIAL_NOT_SUBMITTED'
   | 'SCHEMA_INVALID'
-  | 'DUPLICATE_SAVE'
   | 'STORAGE_ERROR'
   | 'NO_REPORT'
   | 'INVALID_INPUT'
@@ -75,38 +74,61 @@ export interface ActionError {
 
 export const actionError = (errorCode: ActionErrorCode, message: string): ActionError => ({ ok: false, errorCode, message });
 
-/** A failed save-report-draft: every failure carries fieldErrors (empty when no field is at fault). */
+/**
+ * A failed save-report-draft: every failure carries fieldErrors (empty when no field is at fault)
+ * and retryable. Only a SCHEMA_INVALID with field errors is retryable: the agent corrects those
+ * fields and sends the corrected JSON once. Every other failure is final for this request.
+ */
 export interface SaveError extends ActionError {
   fieldErrors: FieldError[];
+  retryable: boolean;
 }
 
 const NOT_SAVED = 'Draft NOT saved.';
 const DO_NOT_CLAIM = 'Do not claim the draft was saved.';
+const RETRY_ONCE = 'Correct these fields and send the corrected JSON once; do not send it again unchanged.';
+const NO_RETRY_LATER = 'Do not call save-report-draft again; tell the user to try again later.';
+const NO_RETRY = 'Do not call save-report-draft again; tell the user why.';
+
+/** Failures of the platform, not of the draft: the user can try again later. */
+const TRANSIENT: ReadonlyArray<ActionErrorCode> = ['STORAGE_ERROR', 'INTERNAL_ERROR'];
 
 /**
  * The agent turns an action's result into its reply, so the message states
- * the outcome first: "Draft NOT saved. Fix: 2.9 bcpActivated: cannot be
- * inferred without a note. Do not claim the draft was saved."
+ * the outcome first, then whether to retry: "Draft NOT saved. Fix: 2.9
+ * bcpActivated: cannot be inferred without a note. Correct these fields and
+ * send the corrected JSON once; ... Do not claim the draft was saved."
  */
 export function saveError(errorCode: ActionErrorCode, reason: string, fieldErrors: FieldError[] = []): SaveError {
+  const retryable = errorCode === 'SCHEMA_INVALID' && fieldErrors.length > 0;
   const detail = fieldErrors.length > 0 ? `Fix: ${fieldErrors.map(fieldErrorText).join('; ')}.` : reason.trim();
-  return { ok: false, errorCode, message: `${NOT_SAVED} ${detail} ${DO_NOT_CLAIM}`, fieldErrors };
+  const next = retryable ? RETRY_ONCE : TRANSIENT.includes(errorCode) ? NO_RETRY_LATER : NO_RETRY;
+  return {
+    ok: false,
+    errorCode,
+    message: [NOT_SAVED, detail, next, DO_NOT_CLAIM].filter((s) => s !== '').join(' '),
+    fieldErrors,
+    retryable,
+  };
 }
 
-/** The last save-report-draft call of a user on an issue, for the duplicate check. */
+/** The last successful save-report-draft of a user on an issue, for the duplicate check. */
 export interface LastSave {
   hash: string;
   at: string;
+  /** The version that call saved. Records without it (written before a save succeeded) are ignored. */
+  versionId?: string;
 }
 
 export const DUPLICATE_WINDOW_MS = 60_000;
 
-/** Same content (hash) from the same user within 60 seconds of the last recorded call. */
+/**
+ * Same content (hash) from the same user within 60 seconds of their last
+ * successful save. Only successful saves are recorded, so a failed call never
+ * makes the next one a duplicate.
+ */
 export const isDuplicateSave = (last: LastSave | null | undefined, hash: string, now: Date): boolean =>
-  !!last && last.hash === hash && now.getTime() - Date.parse(last.at) < DUPLICATE_WINDOW_MS;
-
-export const DUPLICATE_SAVE_REASON =
-  'Duplicate save rejected: the same draft was sent less than 60 seconds ago. Do not send it again; tell the user the result of the previous call.';
+  !!last && !!last.versionId && last.hash === hash && now.getTime() - Date.parse(last.at) < DUPLICATE_WINDOW_MS;
 
 export interface CaseContext {
   ok: true;

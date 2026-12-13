@@ -195,9 +195,14 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
       { field: 'kind', problem: `the input kind "${String(kind)}" does not match the report's kind ${JSON.stringify(bodyKind)}`, fix: KIND_FIX },
     ]);
   }
+  if (kind === undefined && bodyKind !== undefined && !REPORT_KINDS.includes(bodyKind as string)) {
+    return invalid([{ field: 'kind', problem: `the report's kind must be "initial" or "intermediate", not ${JSON.stringify(bodyKind)}`, fix: KIND_FIX }]);
+  }
   const resolved = (kind ?? bodyKind ?? 'initial') as ReportKind;
+  // The kind input (or the report's own kind) decides; a report JSON without "kind" gets it,
+  // for both kinds. (DD-2: an initial draft without "kind" was refused although kind was "initial".)
+  const withKind = parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson) ? { kind: resolved, ...parsedJson } : parsedJson;
   if (resolved === 'intermediate') {
-    const withKind = parsedJson && typeof parsedJson === 'object' ? { kind: 'intermediate', ...parsedJson } : parsedJson;
     return validateIntermediateDraft(withKind, {
       evidenceIds: ctx.evidenceIds,
       initialSubmission: ctx.initialSubmission ?? null,
@@ -206,7 +211,7 @@ export function validateReportDraft(input: unknown, ctx: ReportContext, kind?: u
     });
   }
 
-  const parsed = AgentDraftSchema.safeParse(parsedJson);
+  const parsed = AgentDraftSchema.safeParse(withKind);
   if (!parsed.success) return invalid(zodErrors(parsed.error, 'initial'));
 
   const criteria = ctx.regulatoryCase.classification?.criteria ?? [];

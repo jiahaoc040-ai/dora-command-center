@@ -77,6 +77,20 @@ describe('validateReportDraft: rule 1 (JSON + schema)', () => {
     expect(r.ok).toBe(true);
   });
 
+  it('a draft without "kind" takes the kind input, or initial by default (DD-2)', () => {
+    const { kind: _kind, ...noKind } = agentDraft();
+    for (const r of [validateReportDraft(JSON.stringify(noKind), ctx(), 'initial'), validateReportDraft(JSON.stringify(noKind), ctx())]) {
+      expect(r.ok).toBe(true);
+      if (r.ok) expect(r.body.kind).toBe('initial');
+    }
+  });
+
+  it('an unknown kind in the draft is named, with the kind fix', () => {
+    expect(expectErrors(validateReportDraft(JSON.stringify({ ...agentDraft(), kind: 'notification' }), ctx()))).toEqual([
+      'kind: the report\'s kind must be "initial" or "intermediate", not "notification"',
+    ]);
+  });
+
   it('rejects unparseable JSON', () => {
     const errors = expectErrors(validateReportDraft('{"kind": "initial",', ctx()));
     expect(errors[0]).toMatch(/not valid JSON/);
